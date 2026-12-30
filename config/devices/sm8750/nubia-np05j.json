@@ -18,9 +18,81 @@
   },
   "oem_profile": {},
   "verify": {
-    "expected_resolution": [2400, 1504]
+    "expected_resolution": [2400, 1504],
+    "omitted_dxe_guids": [
+      "7942a7eb-b7d5-4e2e-b908-831e4de55b58",
+      "3cf7f36e-5a97-496a-bb4b-d4f9937fa311"
+    ],
+    "required_raw_files": [
+      "Panel_zte_himax_hx8874_9p06_dsc_cmd.xml"
+    ],
+    "apriori_order": [
+      [
+        "SPMIDxe",
+        "2a7b4bef-80cd-49e1-b473-374ba4d673fc"
+      ],
+      [
+        "PmicDxe",
+        "5776232e-082d-4b75-9a0e-fe1d13f7a5d9"
+      ],
+      [
+        "UsbPwrCtrlDxe",
+        "11faed4c-b21f-4d88-8e48-c4c28a1e50df"
+      ],
+      [
+        "QcomChargerDxeLA",
+        "4bce7f36-428e-4393-99e3-7e0844404dba"
+      ],
+      [
+        "ChargerExDxe",
+        "2e3042f3-2bb9-463f-8866-56d75b7c4ab0"
+      ],
+      [
+        "UsbfnDwc3Dxe",
+        "94f8a6a7-dc34-4101-88c1-99179cceae83"
+      ],
+      [
+        "NubiaBoardDxe",
+        "11cc956f-48b8-0f8c-78fc-218ed0821f3a"
+      ]
+    ],
+    "dxe_binary_patches": {}
   },
   "release": {
     "generate_update_json": false
+  },
+  "firmware_extract": {
+    "baseline_version": "np05j-readback-b-uefi-elf-b8a24ca5f98b8dd1dda40dce44d3427e9f7a2e31870c10c37afd07433ec82be9-vendor-boot-40530ed4954e390d12189eda7887b89e7cdaa7722d27b20ffd64aae3a819b5a1-raw75",
+    "baseline_kind": "same-slot _b readback; not an official firmware release version",
+    "seed_asset": "sm8750-nubia-np05j.tar.xz",
+    "uefi_elf_sha256": "b8a24ca5f98b8dd1dda40dce44d3427e9f7a2e31870c10c37afd07433ec82be9",
+    "vendor_boot_sha256": "40530ed4954e390d12189eda7887b89e7cdaa7722d27b20ffd64aae3a819b5a1",
+    "android_dtb_model": null,
+    "android_dtb_sha256": null,
+    "expected_raw_files_count": 75,
+    "dxe_guids": {
+      "VendorLogfsDxe": "74bffa36-92dc-4d44-be1c-b31e37dd7733",
+      "CfgUtilDxe": "9399aef4-fc3c-4c60-d213-9eb988d12f28",
+      "NubiaBoardDxe": "11cc956f-48b8-0f8c-78fc-218ed0821f3a",
+      "FontDxe": "ed15ffd5-bc96-4107-9118-95366600188e",
+      "EDLoadDxe": "b89ad921-73bd-905e-8f36-3dc3c275d77c",
+      "CalibrationDxe": "32f19685-046b-4f36-a328-7a87ded96fd9",
+      "QcomBds": "5a50aa81-c3ae-4608-a0e3-41a2e69baf94",
+      "RscDxe": "ea888df7-d431-44af-844c-7b29390f2758",
+      "FeatureEnablerDxe": "1c04f529-0612-4319-9315-b2e75c16810a",
+      "DisplayDxe": "4138022f-06c7-4f79-9c94-7e33b511a4e7",
+      "I2CHapticDxe": "ee01101e-503d-4333-b2e8-e836e2927a6e"
+    },
+    "patched_dxe_sha256": {},
+    "status": {
+      "build_ready": false,
+      "scope": "local unpatched UEFI extraction only",
+      "blocked": {
+        "PlatformMemoryMapLib": "BLOCKED: no XBL/ABL pre-handoff dynamic memory map",
+        "ACPI/DSDT.aml": "BLOCKED: no NP05J-specific supporting evidence",
+        "patched_dxe_sha256": "BLOCKED: no reviewed NP05J patch output hashes",
+        "android_dtb_sha256": "BLOCKED: vendor_boot dtb_idx-to-entry identity is not confirmed"
+      }
+    }
   }
 }
