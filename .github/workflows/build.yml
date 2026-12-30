@@ -14,7 +14,7 @@ on:
         required: false
         default: ""
       devices:
-        description: "Optional comma-separated <soc>/<device> list (blank = all release profiles with generate_update_json=true)"
+        description: "Optional comma-separated <soc>/<device> list (blank = release profiles only; draft targets require explicit selection or include_all_devices)"
         type: string
         required: false
         default: ""
@@ -132,6 +132,11 @@ jobs:
                   / cfg["device"]
                   / "Binaries"
               )
+              if not ext and not overlay_bin_dir.is_dir():
+                  raise SystemExit(
+                      f"ERROR: Device target '{spec}' has neither firmware_extract metadata "
+                      "nor a checked-in Binaries directory; refusing to enqueue an incomplete firmware target."
+                  )
               needs_seed = bool(ext) and not overlay_bin_dir.is_dir()
               seed_asset = ext.get("seed_asset") or f"{cfg['soc']}-{cfg['device']}.tar.xz"
               if needs_seed and not has_seed_token:
@@ -167,6 +172,17 @@ jobs:
               if summary_path:
                   with open(summary_path, "a", encoding="utf-8") as sf:
                       sf.write(f"### Firmware Seed Notice\n\n- {msg}\n")
+
+          if not matrix:
+              msg = (
+                  "No firmware device targets were resolved; the `build` job will be skipped. "
+                  "The separate OTA Bridge module artifact is not a device firmware image."
+              )
+              print("NOTICE:", msg)
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(f"### No Firmware Targets\n\n{msg}\n")
 
           now = datetime.now(timezone.utc)
           version_name = Path("VERSION").read_text(encoding="utf-8").strip()
@@ -384,6 +400,14 @@ jobs:
 
   build-module:
     name: Build Android OTA Bridge Module
+    needs: [prepare, build]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      (
+        needs.prepare.outputs.has_targets != 'true' ||
+        needs.build.result == 'success'
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
