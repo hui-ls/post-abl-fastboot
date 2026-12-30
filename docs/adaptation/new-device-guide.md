@@ -63,7 +63,7 @@ python scripts\extract_dxe.py --device <soc>/<vendor>-<codename> --firmware http
 
 1. 核对 `xbl_config.elf` 中的 `/soc/memorymap` 与 `/soc/registermap`：
    - 扫描 `xbl_config.elf` 中的 `0xD00DFEED` FDT 头，提取主 UEFI 配置树中的所有内存与寄存器区域，确认 `Global SYNC`、`FD Reserved I`（原厂 `UEFI_FD` `0xA7000000`）、`DBI Dump`、`DXE Heap`、`Display Reserved` 等基址与长度。
-   - 在 `PlatformMemoryMapLib.c` 中将自编译 PABL-FB 的 `"UEFI FD"` 放在不与原厂保留区冲突的高地址窗口（SM8750 常用 `0xFF300000`，大小 `0x00400000`），并定义合法的 `"Kernel Log"` 非/缓写保留区（SM8750 常用 `0xF3000000`，大小 `0x00200000`）供 `GetPablRamoopsRegion()` 动态绑定。
+   - 在 `PlatformMemoryMapLib.c` 中将自编译 PABL-FB 的 `"UEFI FD"` 放在不与原厂保留区冲突的高地址窗口（SM8750 默认 `0xFF300000`，大小 `0x00400000`），并定义合法的 `"Kernel Log"` 非/缓写保留区（SM8750 常用 `0xF3000000`，大小 `0x00200000`）供 `GetPablRamoopsRegion()` 动态绑定。Pakala FDF 通过 `FD_BASE_ADDRESS` 宏取基址；共享 DSC 保留 `0xFF300000` 默认值，例外机型应只在 `Device/<device>/Defines.dsc.inc` 覆盖，避免在共享 FDF 增加单机分支。候选地址仍须由目标原厂内存图与交接时占用情况确认。
 2. 结合 `vendor_boot.img` 的内核 DTB 保护 `/reserved-memory` 区域：
    - 解包 `vendor_boot.img` 携带的 DTB，检查全部 `no-map` 与共享保留区是否落在 `DXE Heap` 范围内。
    - 例如 SM8750 新机型在 `0xD4E23000..0xD5100000` 存在 `/reserved-memory/hwfence-shmem`（而 `xbl_config.elf` 原厂将 `DXE_Heap` 配到 `0xBD930000..0xD8000000`）。Post-ABL 阶段必须截断 `"DXE Heap"` 在 `0xD4E00000` 之前（长度 `0x174D0000`），并单独划出只读/非缓存保留项 `"HWFence Shmem"`（`0xD4E00000`，长度 `0x00300000`），同时确认 `"Kernel Log"` 位于 `trust_ui_vm_region`（如 `0xF3800000`）之外的空闲区间。

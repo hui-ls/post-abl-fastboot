@@ -58,6 +58,9 @@ if parse_int(bootshim.get("uefi_base", "0")) != 0xE4C00000:
     errors.append("bootshim.uefi_base must be the isolated NP05J candidate 0xE4C00000")
 if parse_int(bootshim.get("uefi_size", "0")) != 0x00400000:
     errors.append("bootshim.uefi_size must be 0x00400000")
+release = cfg.get("release") or {}
+if release.get("generate_update_json") is not False:
+    errors.append("release.generate_update_json must be explicitly false")
 
 bootimg = cfg.get("bootimg") or {}
 if bootimg.get("header_version") != 4:
@@ -141,10 +144,31 @@ if not (cache / ".extract_stamp.json").is_file() or not (cache / "Binaries").is_
     errors.append(f"missing verified local DXE extraction cache: {cache}")
 
 fdf = fdf_path.read_text(encoding="utf-8") if fdf_path.is_file() else ""
-if '!if "$(TARGET_DEVICE)" == "nubia-np05j"' not in fdf or \
-   "BaseAddress   = 0xE4C00000|gArmTokenSpaceGuid.PcdFdBaseAddress" not in fdf or \
-   "BaseAddress   = 0xFF300000|gArmTokenSpaceGuid.PcdFdBaseAddress" not in fdf:
-    errors.append("Pakala.fdf must isolate E4C for NP05J and preserve FF300000 for other devices")
+if not re.search(
+    r"(?m)^\s*BaseAddress\s*=\s*\$\(FD_BASE_ADDRESS\)\s*\|\s*"
+    r"gArmTokenSpaceGuid\.PcdFdBaseAddress\b",
+    fdf,
+):
+    errors.append("Pakala.fdf must source PcdFdBaseAddress from the FD_BASE_ADDRESS macro")
+if "nubia-np05j" in fdf or "0xE4C00000" in fdf:
+    errors.append("the NP05J FD candidate must live in its device-side Defines.dsc.inc, not Pakala.fdf")
+
+for platform_dsc in ("Pakala.dsc", "PakalaNoSb.dsc"):
+    platform_dsc_path = root / "src_overlay" / "Platforms" / "PakalaPkg" / platform_dsc
+    platform_dsc_text = platform_dsc_path.read_text(encoding="utf-8") if platform_dsc_path.is_file() else ""
+    if not re.search(
+        r"(?mi)^\s*DEFINE\s+FD_BASE_ADDRESS\s*=\s*0xFF300000(?:\s*(?:#.*)?)$",
+        platform_dsc_text,
+    ):
+        errors.append(f"{platform_dsc} must retain the shared 0xFF300000 FD base default")
+
+device_defines_path = overlay / "Defines.dsc.inc"
+device_defines_text = device_defines_path.read_text(encoding="utf-8") if device_defines_path.is_file() else ""
+if not re.search(
+    r"(?mi)^\s*DEFINE\s+FD_BASE_ADDRESS\s*=\s*0xE4C00000(?:\s*(?:#.*)?)$",
+    device_defines_text,
+):
+    errors.append("NP05J Defines.dsc.inc must set FD_BASE_ADDRESS to the 0xE4C00000 candidate")
 
 if errors:
     print("ERROR: NP05J firmware target is not build-ready:", file=sys.stderr)

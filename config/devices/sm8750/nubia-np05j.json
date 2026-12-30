@@ -18,5 +18,7 @@
   },
   "oem_profile": {},
   "verify": {},
-  "release": {}
+  "release": {
+    "generate_update_json": false
+  }
 }

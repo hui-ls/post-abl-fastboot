@@ -57,6 +57,7 @@
   PLATFORM_HAS_PSCI_MEMPROTECT_FAILING_ERRATA         = 0
 
   DEFINE OEM_PLATFORM_LIB_INF = QcomModulePkg/Library/OemPlatformLib/OemPlatformLibNull.inf
+  DEFINE FD_BASE_ADDRESS = 0xFF300000
 
 !include $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/Defines.dsc.inc
 
