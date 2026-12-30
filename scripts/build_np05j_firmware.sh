@@ -21,7 +21,9 @@ By default, all NP05J preflight gates are strict. The explicit
 DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and unverified or
 missing NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
 remains required. Each skip is printed as PROBE_UNVERIFIED; no files, hashes,
-or memory addresses are synthesized. Supplied hashes are still format-checked.
+or memory addresses are synthesized. For this NP05J probe only, the missing
+DSDT.aml FDF member is omitted; no replacement ACPI table is created. Supplied
+hashes are still format-checked.
 Use --preflight-only to exit after the read-only preflight without dispatching
 the clean build. Without it, passing preflight dispatches the build.
 EOF
@@ -30,6 +32,7 @@ fi
 
 PROBE_UNVERIFIED=0
 PREFLIGHT_ONLY=0
+unset PABL_PROBE_OMIT_NP05J_DSDT
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --probe-unverified)
@@ -45,6 +48,11 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+
+if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
+    export PABL_PROBE_OMIT_NP05J_DSDT=1
+    echo "PROBE_UNVERIFIED: Pakala FDF will omit only NP05J DSDT.aml; no replacement ACPI table is generated."
+fi
 
 if [ ! -x "${PYTHON}" ]; then
     echo "ERROR: Missing isolated EDK2 Python venv at ${PYTHON}." >&2
@@ -73,8 +81,8 @@ if probe_unverified:
         "skipped only for this NP05J probe."
     )
     print(
-        "PROBE_UNVERIFIED: ACPI/DSDT.aml presence/provenance is not validated; "
-        "no table is created."
+        "PROBE_UNVERIFIED: ACPI/DSDT.aml is not validated and its FDF member "
+        "will be omitted; no replacement table is created."
     )
 if not config_path.is_file():
     errors.append(f"missing device profile: {config_path}")

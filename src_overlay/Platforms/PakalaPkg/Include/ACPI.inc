@@ -8,6 +8,8 @@ FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
     SECTION RAW = PakalaPkg/Include/ACPI/MCFG.aml
     SECTION RAW = PakalaPkg/Include/ACPI/PPTT.aml
     SECTION RAW = PakalaPkg/Include/ACPI/SPCR.aml
+!ifndef PABL_PROBE_OMIT_NP05J_DSDT
     SECTION RAW = PakalaPkg/Device/$(TARGET_DEVICE)/ACPI/DSDT.aml
+!endif
     SECTION UI = "AcpiTables"
 }

@@ -42,6 +42,6 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 - `PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集；不以其他机型的内存容量、品牌或显示设置补齐。
 - `ACPI/DSDT.aml` 没有 NP05J 专属依据，当前不提供占位表。
 
-默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。
+默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，其余 ACPI 表保持原样；不生成替代表。
 
-只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。当前跳过的若干文件仍是 DSC/FDF 的实际构建输入；在解决它们及 DXE 补丁审查前，不生成、临时引导或刷写探针镜像。
+只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。DSDT 的探针 FDF 省略不代表 ACPI 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺失 DSDT 的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。

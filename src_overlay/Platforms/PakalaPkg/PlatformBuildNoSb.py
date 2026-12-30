@@ -170,8 +170,18 @@ class PlatformBuilder(UefiBuilder, BuildSettingsManager):
         self.env.SetValue("CONF_AUTOGEN_INCLUDE_PATH", self.edk2path.GetAbsolutePathOnThisSystemFromEdk2RelativePath("Platforms", "AndromedaPkg", "Include"), "Platform Defined")
         self.env.SetValue("MU_SCHEMA_DIR", self.edk2path.GetAbsolutePathOnThisSystemFromEdk2RelativePath("Platforms", "AndromedaPkg", "CfgData"), "Platform Defined")
         self.env.SetValue("MU_SCHEMA_FILE_NAME", "AndromedaPkgCfgData.xml", "Platform Hardcoded")
-        self.env.SetValue("BLD_*_TARGET_DEVICE", self.env.GetValue("TARGET_DEVICE"), "Default")
+        target_device = self.env.GetValue("TARGET_DEVICE")
+        self.env.SetValue("BLD_*_TARGET_DEVICE", target_device, "Default")
         self.env.SetValue("BLD_*_FDT", self.GetDTBName(), "Default")
+        if (
+            target_device == "nubia-np05j"
+            and os.environ.get("PABL_PROBE_OMIT_NP05J_DSDT") == "1"
+        ):
+            self.env.SetValue(
+                "BLD_*_PABL_PROBE_OMIT_NP05J_DSDT",
+                "TRUE",
+                "Explicit NP05J PROBE_UNVERIFIED FDF omission",
+            )
         return 0
 
     def PlatformPreBuild(self):
