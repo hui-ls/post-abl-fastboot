@@ -1,0 +1,22 @@
+{
+  "soc": "sm8750",
+  "silicon": "Sm8750",
+  "device": "nubia-np05j",
+  "product_tag": "NP05J",
+  "package": "PakalaPkg",
+  "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
+  "fd_filename": "SM8750_EFI.fd",
+  "_note": "设备档案草稿，仅供发现和加载。bootshim 和 bootimg 中的 null 表示待确认，未列出的可选构建参数也尚未验证。",
+  "bootshim": {
+    "uefi_base": null,
+    "uefi_size": null
+  },
+  "bootimg": {
+    "header_version": null,
+    "output_image_name": null,
+    "intermediate_fd_name": null
+  },
+  "oem_profile": {},
+  "verify": {},
+  "release": {}
+}
