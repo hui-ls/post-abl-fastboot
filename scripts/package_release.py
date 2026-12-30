@@ -20,6 +20,11 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 import device_config  # noqa: E402
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+PROBE_UNVERIFIED_NOTICE = (
+    "PROBE_UNVERIFIED\n"
+    "This NP05J exploratory artifact was built with named evidence gates skipped.\n"
+    "Build success does not establish boot or flashing safety. DO NOT FLASH.\n"
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -96,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--short-sha", default="", help="Git short SHA")
     parser.add_argument("--meta-out", default="", help="Optional path to write shell-sourceable BUILD_META.env")
+    parser.add_argument(
+        "--probe-unverified",
+        action="store_true",
+        help="Mark the NP05J exploratory artifact as PROBE_UNVERIFIED and not for flashing",
+    )
     args = parser.parse_args(argv)
 
     if args.device_spec.strip():
@@ -109,6 +119,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg = device_config.load_device_config(args.soc, args.device)
     except FileNotFoundError:
         cfg = None
+
+    if args.probe_unverified:
+        if (args.soc, args.device) != ("sm8750", "nubia-np05j"):
+            parser.error("--probe-unverified is restricted to sm8750/nubia-np05j")
+        if args.generate_update_json:
+            parser.error("--probe-unverified cannot generate update.json")
 
     product_tag = args.product_tag.strip() or (cfg["product_tag"] if cfg else "TB522")
     img_filename = args.image_name.strip() or (cfg["bootimg"]["output_image_name"] if cfg else "uefi_tb522_nosb_v4.img")
@@ -132,11 +148,14 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(dist_dir)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
-    img_name = f"PABL-FB_{product_tag}_{args.build_date}.img"
-    interm_zip_name = f"PABL-FB_{product_tag}_{args.build_date}_intermediates.zip"
+    probe_suffix = "_PROBE_UNVERIFIED" if args.probe_unverified else ""
+    img_name = f"PABL-FB_{product_tag}_{args.build_date}{probe_suffix}.img"
+    interm_zip_name = f"PABL-FB_{product_tag}_{args.build_date}{probe_suffix}_intermediates.zip"
     short_sha = args.short_sha.strip() or git_short_sha(ROOT)
 
     shutil.copy2(v4_img, dist_dir / img_name)
+    if args.probe_unverified:
+        (dist_dir / "PROBE_UNVERIFIED.txt").write_bytes(PROBE_UNVERIFIED_NOTICE.encode("utf-8"))
 
     # Collect intermediates + build metadata into a single deterministic archive
     meta_obj = {
@@ -152,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         "llvm_version": args.llvm_version,
         "gcc_version": args.gcc_version,
     }
+    if args.probe_unverified:
+        meta_obj["artifact_status"] = "PROBE_UNVERIFIED"
     raw_interm_files: list[tuple[str, bytes]] = []
     if interm_dir.is_dir():
         for p in sorted(interm_dir.iterdir(), key=lambda x: x.name):
@@ -160,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     raw_interm_files.append(
         ("build_meta.json", (json.dumps(meta_obj, indent=2) + "\n").encode("utf-8"))
     )
+    if args.probe_unverified:
+        raw_interm_files.append(("PROBE_UNVERIFIED.txt", PROBE_UNVERIFIED_NOTICE.encode("utf-8")))
 
     interm_sums = [
         f"{hashlib.sha256(data).hexdigest()}  {name}"
@@ -229,10 +252,14 @@ def main(argv: list[str] | None = None) -> int:
             ("BUILD_DATE_UTC", args.build_timestamp),
             ("SHORT_SHA", short_sha),
         ]
+        if args.probe_unverified:
+            env_items.append(("BUILD_STATUS", "PROBE_UNVERIFIED"))
         env_lines = [f"{k}={shlex.quote(v)}" for k, v in env_items]
         meta_path.write_bytes(("\n".join(env_lines) + "\n").encode("utf-8"))
 
     print(f"Staged release artifacts in {dist_dir}:")
+    if args.probe_unverified:
+        print("WARNING: PROBE_UNVERIFIED artifacts are not established safe to boot or flash; DO NOT FLASH.")
     for p in sorted(dist_dir.iterdir(), key=lambda x: x.name):
         if p.is_file():
             print(f"  - {p.name} ({p.stat().st_size} bytes)")

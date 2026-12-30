@@ -23,6 +23,11 @@ on:
         type: boolean
         required: false
         default: false
+      probe_unverified:
+        description: "Run the explicitly unverified NP05J-only probe build; requires devices=sm8750/nubia-np05j and create_draft_release=false"
+        type: boolean
+        required: false
+        default: false
       sync_update_json:
         description: "Commit and push generated update.json back to main after creating Draft Release"
         type: boolean
@@ -76,6 +81,7 @@ jobs:
           INPUT_DEVICES: ${{ inputs.devices }}
           INPUT_INCLUDE_ALL: ${{ inputs.include_all_devices }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_draft_release }}
+          INPUT_PROBE_UNVERIFIED: ${{ inputs.probe_unverified }}
           HAS_SEED_TOKEN: ${{ secrets.FW_SEED_GH_TOKEN != '' }}
           SEED_REPO_VAR: ${{ vars.FW_SEED_REPO }}
           SEED_TAG_VAR: ${{ vars.FW_SEED_TAG }}
@@ -95,6 +101,7 @@ jobs:
           raw_devices = os.environ.get("INPUT_DEVICES", "").strip()
           include_all = os.environ.get("INPUT_INCLUDE_ALL", "false").lower() == "true"
           create_release = os.environ.get("INPUT_CREATE_RELEASE", "false").lower() == "true"
+          probe_unverified = os.environ.get("INPUT_PROBE_UNVERIFIED", "false").lower() == "true"
           has_seed_token = os.environ.get("HAS_SEED_TOKEN", "false").lower() == "true"
           repo_owner = os.environ.get("REPO_OWNER", "WASDDestroy").strip()
           seed_repo = os.environ.get("SEED_REPO_VAR", "").strip() or f"{repo_owner}/post-abl-fastboot-seeds"
@@ -118,6 +125,18 @@ jobs:
 
           if not specs:
               raise SystemExit("ERROR: resolved target device matrix is empty")
+
+          if probe_unverified:
+              if not raw_devices or specs != ["sm8750/nubia-np05j"]:
+                  raise SystemExit(
+                      "ERROR: probe_unverified requires an explicit devices selection of "
+                      "only sm8750/nubia-np05j."
+                  )
+              if create_release:
+                  raise SystemExit(
+                      "ERROR: probe_unverified cannot create a Draft Release or Git tag; "
+                      "set create_draft_release=false."
+                  )
 
           matrix = []
           skipped_seed_specs = []
@@ -223,13 +242,14 @@ jobs:
           key: mu-aloha-submods-${{ env.MU_ALOHA_COMMIT }}-${{ hashFiles('scripts/init_mu_submodules.sh') }}
 
   build:
-    name: Build & Verify ${{ matrix.target.spec }}
+    name: Build & Verify ${{ matrix.target.spec }}${{ inputs.probe_unverified && ' (PROBE_UNVERIFIED)' || '' }}
     needs: [prepare]
     if: needs.prepare.outputs.has_targets == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       PYTHONNOUSERSITE: "1"
+      PROBE_UNVERIFIED: ${{ inputs.probe_unverified }}
     permissions:
       contents: read
     strategy:
@@ -363,7 +383,16 @@ jobs:
             --device "${{ matrix.target.spec }}" \
             --firmware "${SEED_PATH}"
 
+      - name: Clean build NP05J probe image (PROBE_UNVERIFIED)
+        if: inputs.probe_unverified == true
+        run: bash scripts/build_np05j_firmware.sh --probe-unverified
+
+      - name: Strict NP05J preflight and build
+        if: matrix.target.spec == 'sm8750/nubia-np05j' && inputs.probe_unverified != true
+        run: bash scripts/build_np05j_firmware.sh
+
       - name: Clean build ${{ matrix.target.spec }} image
+        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.probe_unverified != true
         env:
           CLEAN_BUILD: "1"
           GENERATE_UPDATE_JSON: "0"
@@ -371,29 +400,35 @@ jobs:
         run: bash scripts/build.sh --target "${{ matrix.target.spec }}" --clean
 
       - name: Verify rebuilt image (${{ matrix.target.spec }})
+        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.probe_unverified != true
         run: python3 scripts/verify_rebuilt_images.py --device-spec "${{ matrix.target.spec }}"
 
-      - name: Package release artifacts and compute SHA-256 checksums
+      - name: Package build artifacts and compute SHA-256 checksums
         run: |
           LLVM_VER="$(/usr/lib/llvm-14/bin/clang --version | head -n 1)"
           GCC_VER="$(aarch64-linux-gnu-gcc --version | head -n 1)"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          python3 scripts/package_release.py \
-            --device-spec "${{ matrix.target.spec }}" \
-            --variant nosb_debug \
-            --build-date "${{ needs.prepare.outputs.build_date }}" \
-            --llvm-version "${LLVM_VER}" \
-            --gcc-version "${GCC_VER}" \
-            --build-timestamp "${{ needs.prepare.outputs.build_timestamp }}" \
-            --short-sha "${SHORT_SHA}" \
+          PACKAGE_ARGS=(
+            --device-spec "${{ matrix.target.spec }}"
+            --variant nosb_debug
+            --build-date "${{ needs.prepare.outputs.build_date }}"
+            --llvm-version "${LLVM_VER}"
+            --gcc-version "${GCC_VER}"
+            --build-timestamp "${{ needs.prepare.outputs.build_timestamp }}"
+            --short-sha "${SHORT_SHA}"
             --meta-out "output/dist/${{ matrix.target.spec }}/BUILD_META.env"
+          )
+          if [[ "${PROBE_UNVERIFIED}" == "true" ]]; then
+            PACKAGE_ARGS+=(--probe-unverified)
+          fi
+          python3 scripts/package_release.py "${PACKAGE_ARGS[@]}"
           ls -lh "output/dist/${{ matrix.target.spec }}/"
           cat "output/dist/${{ matrix.target.spec }}/SHA256SUMS.txt"
 
-      - name: Upload verified build artifacts
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}
+          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}${{ inputs.probe_unverified && '-PROBE_UNVERIFIED' || '' }}
           path: output/dist/${{ matrix.target.spec }}
           retention-days: 30
           if-no-files-found: error
@@ -404,6 +439,7 @@ jobs:
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
+      inputs.probe_unverified != true &&
       (
         needs.prepare.outputs.has_targets != 'true' ||
         needs.build.result == 'success'
@@ -519,7 +555,7 @@ jobs:
   draft-release:
     name: Tag & Publish Draft Release
     needs: [prepare, build, build-module]
-    if: inputs.create_draft_release == true
+    if: inputs.create_draft_release == true && inputs.probe_unverified != true
     runs-on: ubuntu-24.04
     permissions:
       contents: write
