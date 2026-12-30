@@ -96,6 +96,9 @@ bash scripts/build.sh --target all --clean --quiet
 # 仅构建 Android OTA Bridge 模块：
 bash scripts/build.sh --target ota_module
 
+# NP05J 实验固件专用入口：只构建/离线校验镜像与 FD，不构建模块或触发 GitHub 发布
+bash scripts/build_np05j_firmware.sh
+
 # 日常增量开发编译可使用（切换同包下的不同设备时会自动清理 Build/<Pkg> 缓存）：
 bash scripts/build.sh --target sm8750/lenovo-tb522 --incremental
 
@@ -141,6 +144,8 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 | `[7/7]` | — | 按设备配置生成 `update.json` |
 
 `ota_module` 目标由 `scripts/build.sh` 独立派发至 `android_ota/build_module.sh` 执行全量编译、主机单元测试并同步产物至 `output/target/common/pabl_ota_bridge.zip`。
+
+`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：先检查 NP05J 固件档案、设备覆盖层与本地 DXE 提取缓存，再只派发固件目标，最后用 `verify_rebuilt_images.py` 校验 BootImg、BootShim、FD 与声明的内存映射。当前档案或材料不完整时会在构建前报错；此入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
 
 ## 3. 刷入与测试
 

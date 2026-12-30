@@ -7,7 +7,11 @@
 ##
 
 [FD.SM8750_EFI]
-BaseAddress   = 0xFF300000|gArmTokenSpaceGuid.PcdFdBaseAddress #The base address of the FLASH Device.
+!if "$(TARGET_DEVICE)" == "nubia-np05j"
+BaseAddress   = 0xE4C00000|gArmTokenSpaceGuid.PcdFdBaseAddress #NP05J isolated experimental candidate.
+!else
+BaseAddress   = 0xFF300000|gArmTokenSpaceGuid.PcdFdBaseAddress #The shared default for existing devices.
+!endif
 Size          = 0x00400000|gArmTokenSpaceGuid.PcdFdSize        #The size in bytes of the FLASH Device
 ErasePolarity = 1
 BlockSize     = 0x1000
