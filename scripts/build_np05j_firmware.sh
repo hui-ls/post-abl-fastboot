@@ -10,17 +10,28 @@ PYTHON="${WORK_DIR}/venv/bin/python3"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<EOF
-Usage: bash scripts/build_np05j_firmware.sh
+Usage: bash scripts/build_np05j_firmware.sh [--probe-unverified]
 
 Runs only the NP05J firmware target (clean nosb_debug build), then verifies
 the boot image and intermediate FD. It never builds ota_module, creates a
 Draft Release, or syncs update.json.
+
+By default, all NP05J preflight gates are strict. The explicit
+--probe-unverified option relaxes only the required-value/presence checks for
+ACPI/DSDT.aml, firmware_extract.android_dtb_sha256, and
+firmware_extract.patched_dxe_sha256. These remain unverified; no placeholder
+file or synthetic hash/address is added to the profile. Any supplied hash is
+still format-checked. All other preflight and post-build verification checks
+remain active.
 EOF
     exit 0
 fi
 
-if [ "$#" -ne 0 ]; then
-    echo "ERROR: This isolated entry accepts no build-target overrides." >&2
+PROBE_UNVERIFIED=0
+if [ "$#" -eq 1 ] && [ "${1:-}" = "--probe-unverified" ]; then
+    PROBE_UNVERIFIED=1
+elif [ "$#" -ne 0 ]; then
+    echo "ERROR: Expected no arguments or --probe-unverified." >&2
     exit 2
 fi
 
@@ -29,7 +40,7 @@ if [ ! -x "${PYTHON}" ]; then
     exit 1
 fi
 
-"${PYTHON}" - "${REPO_ROOT}" "${DEVICE_SPEC}" <<'PY'
+"${PYTHON}" - "${REPO_ROOT}" "${DEVICE_SPEC}" "${PROBE_UNVERIFIED}" <<'PY'
 import json
 import re
 import sys
@@ -37,6 +48,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 device_spec = sys.argv[2]
+probe_unverified = sys.argv[3] == "1"
 soc, device = device_spec.split("/", 1)
 config_path = root / "config" / "devices" / soc / f"{device}.json"
 overlay = root / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / device
@@ -44,6 +56,15 @@ cache = root / "extracted" / soc / device
 fdf_path = root / "src_overlay" / "Platforms" / "PakalaPkg" / "Pakala.fdf"
 
 errors = []
+if probe_unverified:
+    print(
+        "PROBE_UNVERIFIED mode: only the ACPI/DSDT.aml, Android DTB hash, "
+        "and patched DXE hash presence gates are relaxed."
+    )
+    print(
+        "PROBE_UNVERIFIED: ACPI/DSDT.aml presence/provenance is not validated; "
+        "no table is created."
+    )
 if not config_path.is_file():
     errors.append(f"missing device profile: {config_path}")
     cfg = {}
@@ -74,14 +95,30 @@ ext = cfg.get("firmware_extract") or {}
 for key in (
     "baseline_version",
     "uefi_elf_sha256",
-    "android_dtb_sha256",
     "expected_raw_files_count",
-    "patched_dxe_sha256",
 ):
     if key not in ext or ext[key] in ("", None, {}):
         errors.append(f"missing firmware_extract.{key}")
+
+for key in ("android_dtb_sha256", "patched_dxe_sha256"):
+    value = ext.get(key)
+    missing = key not in ext or value in ("", None, {})
+    if probe_unverified:
+        print(
+            f"PROBE_UNVERIFIED: firmware_extract.{key} is not established by "
+            "this preflight; its configured value is left unchanged."
+        )
+    if missing:
+        if probe_unverified:
+            print(
+                f"PROBE_UNVERIFIED: firmware_extract.{key} is unset/empty; "
+                "no value was synthesized."
+            )
+        else:
+            errors.append(f"missing firmware_extract.{key}")
+
 for key in ("uefi_elf_sha256", "android_dtb_sha256"):
-    value = str(ext.get(key, ""))
+    value = str(ext.get(key) or "")
     if value and not re.fullmatch(r"[0-9a-fA-F]{64}", value):
         errors.append(f"firmware_extract.{key} must be a 64-hex SHA-256")
 raw_count = ext.get("expected_raw_files_count")
@@ -94,9 +131,23 @@ for key in ("expected_resolution", "apriori_order", "dxe_binary_patches", "memor
         errors.append(f"missing verify.{key}")
 
 patches = verify.get("dxe_binary_patches") or {}
-patch_hashes = ext.get("patched_dxe_sha256") or {}
+patch_hashes = ext.get("patched_dxe_sha256")
+if patch_hashes is None:
+    patch_hashes = {}
+if not isinstance(patches, dict):
+    errors.append("verify.dxe_binary_patches must be an object")
+    patches = {}
+if not isinstance(patch_hashes, dict):
+    errors.append("firmware_extract.patched_dxe_sha256 must be an object")
+    patch_hashes = {}
 if set(patches) != set(patch_hashes):
-    errors.append("verify.dxe_binary_patches keys must match firmware_extract.patched_dxe_sha256")
+    if probe_unverified and not patch_hashes:
+        print(
+            "PROBE_UNVERIFIED: patched DXE hash coverage is incomplete; "
+            "the extractor's strict patch/hash checks remain unchanged."
+        )
+    else:
+        errors.append("verify.dxe_binary_patches keys must match firmware_extract.patched_dxe_sha256")
 for name, value in patch_hashes.items():
     if not re.fullmatch(r"[0-9a-fA-F]{64}", str(value)):
         errors.append(f"firmware_extract.patched_dxe_sha256[{name!r}] must be a 64-hex SHA-256")
@@ -128,13 +179,15 @@ required_overlay = (
     "DXE.dsc.inc",
     "DXE.inc",
     "PcdsFixedAtBuild.dsc.inc",
-    "ACPI/DSDT.aml",
     "DeviceTreeBlob/Linux/linux-np05j.dtb",
     "Library/PlatformConfigurationMapLib/PlatformConfigurationMapLib.c",
     "Library/PlatformConfigurationMapLib/PlatformConfigurationMapLib.inf",
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf",
 )
+if not probe_unverified:
+    required_overlay += ("ACPI/DSDT.aml",)
+
 missing_overlay = [rel for rel in required_overlay if not (overlay / rel).is_file()]
 if missing_overlay:
     errors.append("missing NP05J overlay files: " + ", ".join(missing_overlay))

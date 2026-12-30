@@ -98,6 +98,8 @@ bash scripts/build.sh --target ota_module
 
 # NP05J 实验固件专用入口：只构建/离线校验镜像与 FD，不构建模块或触发 GitHub 发布
 bash scripts/build_np05j_firmware.sh
+# NP05J 预检探针：仅跳过 ACPI/DSDT.aml 与两项哈希的必需值/存在门禁；其余门禁仍严格
+bash scripts/build_np05j_firmware.sh --probe-unverified
 
 # 日常增量开发编译可使用（切换同包下的不同设备时会自动清理 Build/<Pkg> 缓存）：
 bash scripts/build.sh --target sm8750/lenovo-tb522 --incremental
@@ -145,7 +147,7 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 `ota_module` 目标由 `scripts/build.sh` 独立派发至 `android_ota/build_module.sh` 执行全量编译、主机单元测试并同步产物至 `output/target/common/pabl_ota_bridge.zip`。
 
-`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：先检查 NP05J 固件档案、设备覆盖层与本地 DXE 提取缓存，再只派发固件目标，最后用 `verify_rebuilt_images.py` 校验 BootImg、BootShim、FD 与声明的内存映射。当前档案或材料不完整时会在构建前报错；此入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
+`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：先检查 NP05J 固件档案、设备覆盖层与本地 DXE 提取缓存，再只派发固件目标，最后用 `verify_rebuilt_images.py` 校验 BootImg、BootShim、FD 与声明的内存映射。默认所有预检均严格；显式传入 `--probe-unverified` 仅将 ACPI/DSDT.aml、`firmware_extract.android_dtb_sha256` 与 `firmware_extract.patched_dxe_sha256` 标为 `PROBE_UNVERIFIED` 并跳过对应必需值/存在门禁，不合成文件、哈希或内存地址，其他预检及构建后校验不变。当前 NP05J 的 DXE 补丁声明为空、内存映射检查未配置，且缺少 `PcdsFixedAtBuild.dsc.inc`、NP05J DTB 与两个平台映射库 overlay 文件，因此探针预检仍会在构建派发前失败。此入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
 
 ## 3. 刷入与测试
 

@@ -86,12 +86,12 @@
     "patched_dxe_sha256": {},
     "status": {
       "build_ready": false,
-      "scope": "local unpatched UEFI extraction only",
-      "blocked": {
+      "scope": "local unpatched UEFI extraction; probe fields remain unverified",
+      "gates": {
         "PlatformMemoryMapLib": "BLOCKED: no XBL/ABL pre-handoff dynamic memory map",
-        "ACPI/DSDT.aml": "BLOCKED: no NP05J-specific supporting evidence",
-        "patched_dxe_sha256": "BLOCKED: no reviewed NP05J patch output hashes",
-        "android_dtb_sha256": "BLOCKED: vendor_boot dtb_idx-to-entry identity is not confirmed"
+        "ACPI/DSDT.aml": "PROBE_UNVERIFIED: no NP05J-specific table; no placeholder is supplied",
+        "patched_dxe_sha256": "PROBE_UNVERIFIED: empty; no reviewed NP05J patch output hashes",
+        "android_dtb_sha256": "PROBE_UNVERIFIED: null; vendor_boot dtb_idx-to-entry identity is unconfirmed"
       }
     }
   }

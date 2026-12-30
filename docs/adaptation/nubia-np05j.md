@@ -26,11 +26,13 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 本地归档旁的 `seed-notes.md` 记录归档 SHA-256、成员与本次生成状态；它不是归档成员。生成和本地复核不调用私有 seed 发布工具，不需要 `FW_SEED_GH_TOKEN`。
 
-## BLOCKED 项
+## 预检状态与探针门禁
 
 - `PlatformMemoryMapLib`：缺少 XBL/ABL 交接前动态内存图。运行期 Linux 内存资源不能代替固件交接时的可用内存图。
-- `ACPI/DSDT.aml`：缺少 NP05J 专属依据，不生成占位表或借用其他机型内容。
-- `firmware_extract.patched_dxe_sha256`：目前为空；缺少经 NP05J Post-ABL 审查后的补丁结果哈希，专用预检要求非空。
-- `firmware_extract.android_dtb_sha256`：目前为 `null`。运行时 `androidboot.dtb_idx=5` 只提供候选索引；尚未证明它对应 `vendor_boot_b.img` 中解析出的 entry 5。活动 FDT 哈希也不能替代 stock base DTB 哈希。
+- `ACPI/DSDT.aml`：`PROBE_UNVERIFIED`。缺少 NP05J 专属依据；不生成占位表或借用其他机型内容。
+- `firmware_extract.patched_dxe_sha256`：`PROBE_UNVERIFIED`，保持空对象；没有经 NP05J Post-ABL 审查的补丁结果哈希。
+- `firmware_extract.android_dtb_sha256`：`PROBE_UNVERIFIED`，保持 `null`。运行时 `androidboot.dtb_idx=5` 只提供候选索引；尚未证明它对应 `vendor_boot_b.img` 中解析出的 entry 5。活动 FDT 哈希也不能替代 stock base DTB 哈希。
 
-因此 `scripts/build_np05j_firmware.sh` 仍应在预检阶段拒绝构建。它要求的 `PlatformMemoryMapLib`、`ACPI/DSDT.aml`、DTB 与补丁哈希之外，相关设备覆盖层和内存映射断言也尚未齐备；本记录不以占位文件或其他机型数据解除这些门禁。当前仅准备本地未打补丁 UEFI 提取缓存与 seed，不构建、不临时引导、不刷写。
+默认运行 `scripts/build_np05j_firmware.sh` 仍对上述三项执行严格预检。显式传入 `--probe-unverified` 只放开这三项的必需值/文件存在门禁，并在输出中逐项标为 `PROBE_UNVERIFIED`；不写入 DSDT、DTB、补丁、哈希或内存地址，也不改动现有 profile 值。若 profile 已提供哈希，格式校验仍执行。`verify.dxe_binary_patches`、`verify.memory_map_checks`、`PlatformMemoryMapLib` 及其他 overlay 文件门禁仍保持严格。`extract_dxe.py` 的补丁/哈希校验和构建后的 `verify_rebuilt_images.py` 也没有放宽。
+
+当前 `verify.dxe_binary_patches` 仍为空、`verify.memory_map_checks` 未配置；overlay 也缺少 `PcdsFixedAtBuild.dsc.inc`、NP05J Linux DTB、`PlatformConfigurationMapLib` 与 `PlatformMemoryMapLib` 文件。这些门禁不受探针选项影响，尤其不补造任何内存图，因此当前预检仍会停止在构建派发之前。本次仅记录探针改动，不运行构建、不临时引导、不刷写、不触发云端流程。
