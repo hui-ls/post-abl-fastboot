@@ -22,8 +22,8 @@ DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and unverified or
 missing NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
 remains required. Each skip is printed as PROBE_UNVERIFIED; no files, hashes,
 or memory addresses are synthesized. For this NP05J probe only, the missing
-DSDT.aml FDF member is omitted; no replacement ACPI table is created. Supplied
-hashes are still format-checked.
+DSDT.aml and Linux DTB FDF members are omitted; no replacement ACPI table or DTB
+is created. Supplied hashes are still format-checked.
 Use --preflight-only to exit after the read-only preflight without dispatching
 the clean build. Without it, passing preflight dispatches the build.
 EOF
@@ -33,6 +33,7 @@ fi
 PROBE_UNVERIFIED=0
 PREFLIGHT_ONLY=0
 unset PABL_PROBE_OMIT_NP05J_DSDT
+unset PABL_PROBE_OMIT_NP05J_LINUX_DTB
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --probe-unverified)
@@ -51,7 +52,8 @@ done
 
 if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
     export PABL_PROBE_OMIT_NP05J_DSDT=1
-    echo "PROBE_UNVERIFIED: Pakala FDF will omit only NP05J DSDT.aml; no replacement ACPI table is generated."
+    export PABL_PROBE_OMIT_NP05J_LINUX_DTB=1
+    echo "PROBE_UNVERIFIED: Pakala FDF will omit NP05J DSDT.aml and Linux DTB inputs; no replacement ACPI table or DTB is generated."
 fi
 
 if [ ! -x "${PYTHON}" ]; then
@@ -83,6 +85,10 @@ if probe_unverified:
     print(
         "PROBE_UNVERIFIED: ACPI/DSDT.aml is not validated and its FDF member "
         "will be omitted; no replacement table is created."
+    )
+    print(
+        "PROBE_UNVERIFIED: DeviceTreeBlob/Linux/linux-np05j.dtb will be "
+        "omitted from its FDF freeform; no replacement DTB is created."
     )
 if not config_path.is_file():
     errors.append(f"missing device profile: {config_path}")

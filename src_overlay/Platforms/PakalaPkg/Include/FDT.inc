@@ -1,4 +1,6 @@
+!ifndef PABL_PROBE_OMIT_NP05J_LINUX_DTB
 FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
     SECTION RAW = PakalaPkg/Device/$(TARGET_DEVICE)/DeviceTreeBlob/Linux/linux-$(FDT)
     SECTION UI = "FirmwareDeviceTree"
 }
+!endif

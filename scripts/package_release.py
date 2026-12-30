@@ -23,7 +23,7 @@ FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 PROBE_UNVERIFIED_NOTICE = (
     "PROBE_UNVERIFIED\n"
     "This NP05J exploratory artifact was built with named evidence gates skipped.\n"
-    "The probe omits the unverified NP05J DSDT.aml FDF member; no replacement ACPI table is supplied.\n"
+    "The probe omits the unverified NP05J DSDT.aml and Linux DTB FDF members; no replacement ACPI table or DTB is supplied.\n"
     "Build success does not establish boot or flashing safety. DO NOT FLASH.\n"
 )
 

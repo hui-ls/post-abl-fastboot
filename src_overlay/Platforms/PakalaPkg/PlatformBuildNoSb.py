@@ -182,6 +182,15 @@ class PlatformBuilder(UefiBuilder, BuildSettingsManager):
                 "TRUE",
                 "Explicit NP05J PROBE_UNVERIFIED FDF omission",
             )
+        if (
+            target_device == "nubia-np05j"
+            and os.environ.get("PABL_PROBE_OMIT_NP05J_LINUX_DTB") == "1"
+        ):
+            self.env.SetValue(
+                "BLD_*_PABL_PROBE_OMIT_NP05J_LINUX_DTB",
+                "TRUE",
+                "Explicit NP05J PROBE_UNVERIFIED FDF omission",
+            )
         return 0
 
     def PlatformPreBuild(self):

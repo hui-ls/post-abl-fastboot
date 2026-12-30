@@ -38,10 +38,10 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 - `verify.dxe_binary_patches` 和 `firmware_extract.patched_dxe_sha256` 保持空值。当前 seed stamp 记录 `patched_dxe_count=0`；读回的原厂 DXE 本身不能证明 Post-ABL 补丁偏移、期望字节或打补丁后的哈希。
 - 主 UEFI FDT 给出静态 XBL 布局，例如 `DXE_Heap` `[0xB90C0000,0xD65C0000)`、`RamConsole` `[0xE4A00000,0xE4C00000)`、原厂 `UEFI_FD` `[0xA7000000,0xA7400000)`。配置中的候选 FD 窗口从 `0xE4C00000` 开始，恰好接在该 `RamConsole` 之后，但未被该静态表证明为 ABL 交接时可用。Linux `/proc/iomem` 也不是该交接时刻的内存图。`verify.memory_map_checks` 继续未配置，且不创建 `PlatformMemoryMapLib` 或推定 `"Kernel Log"` 区域。
-- `DeviceTreeBlob/Linux/linux-np05j.dtb` 是固件包的必需输入：`PakalaPkg/Include/FDT.inc` 会将其加入 FV，平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
+- `DeviceTreeBlob/Linux/linux-np05j.dtb` 是严格构建的固件输入：`Pakala.fdf` 引入 `PakalaPkg/Include/FDT.inc`，后者将 `linux-$(FDT)` 作为 freeform 加入 FV；平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
 - `PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集；不以其他机型的内存容量、品牌或显示设置补齐。
 - `ACPI/DSDT.aml` 没有 NP05J 专属依据，当前不提供占位表。
 
-默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，其余 ACPI 表保持原样；不生成替代表。
+默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，以及 `FDT.inc` 中包含 Linux DTB 的整个 freeform；严格构建保留两者，且不生成替代 ACPI 表或 DTB。
 
-只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。DSDT 的探针 FDF 省略不代表 ACPI 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺失 DSDT 的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。
+只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。探针省略 DSDT 与 Linux FDT 不代表 ACPI 或 FDT 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺少这两项的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。
