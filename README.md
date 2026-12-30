@@ -62,7 +62,7 @@
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 NO_AVB 分区表重命名布局的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Redmi Turbo 4 Pro（`onyx`）与 Xiaomi 12S（`mayfly`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
-- [努比亚 NP05J 读回基线与提取状态](docs/adaptation/nubia-np05j.md)：记录非官方 `_b` 槽读回基线、仅 UEFI 的本地 seed 结构及仍阻止构建的证据缺口；当前不是可构建机型。
+- [努比亚 NP05J 读回基线与提取状态](docs/adaptation/nubia-np05j.md)：记录非官方 `_b` 槽读回基线、只读预检入口、证据边界及仍阻止构建的缺口；当前不是可构建机型。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始

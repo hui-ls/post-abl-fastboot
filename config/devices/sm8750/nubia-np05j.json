@@ -19,6 +19,7 @@
   "oem_profile": {},
   "verify": {
     "expected_resolution": [2400, 1504],
+    "dload_cookie_addr": "0x01FD9000",
     "omitted_dxe_guids": [
       "7942a7eb-b7d5-4e2e-b908-831e4de55b58",
       "3cf7f36e-5a97-496a-bb4b-d4f9937fa311"
@@ -86,12 +87,17 @@
     "patched_dxe_sha256": {},
     "status": {
       "build_ready": false,
-      "scope": "local unpatched UEFI extraction; probe fields remain unverified",
+      "scope": "local unpatched UEFI extraction; build, DXE, memory, and DTB evidence gates remain unverified",
       "gates": {
-        "PlatformMemoryMapLib": "BLOCKED: no XBL/ABL pre-handoff dynamic memory map",
+        "PlatformConfigurationMapLib": "READBACK_BACKED: xbl_config_b.img main UEFI FDT int_param values; Post-ABL concurrency overrides are explicit",
+        "PlatformMemoryMapLib": "PROBE_UNVERIFIED: static XBL map is present, but no ABL handoff dynamic memory map proves the E4C window safe",
+        "verify.dxe_binary_patches": "PROBE_UNVERIFIED: empty; local extraction stamp reports patched_dxe_count=0 and no NP05J Post-ABL patch review",
+        "verify.memory_map_checks": "PROBE_UNVERIFIED: unset; no handoff-safe memory ranges are synthesized",
+        "PcdsFixedAtBuild.dsc.inc": "PROBE_UNVERIFIED: panel geometry is known, but the complete NP05J PCD set is not established",
+        "DeviceTreeBlob/Linux/linux-np05j.dtb": "PROBE_UNVERIFIED: required firmware FDT input is absent; vendor_boot Android DTBs are not a substitute",
         "ACPI/DSDT.aml": "PROBE_UNVERIFIED: no NP05J-specific table; no placeholder is supplied",
         "patched_dxe_sha256": "PROBE_UNVERIFIED: empty; no reviewed NP05J patch output hashes",
-        "android_dtb_sha256": "PROBE_UNVERIFIED: null; vendor_boot dtb_idx-to-entry identity is unconfirmed"
+        "android_dtb_sha256": "PROBE_UNVERIFIED: null; vendor_boot has 10 FDT entries and runtime dtb_idx-to-entry identity is unconfirmed"
       }
     }
   }

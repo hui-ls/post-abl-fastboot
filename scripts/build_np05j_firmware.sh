@@ -10,30 +10,41 @@ PYTHON="${WORK_DIR}/venv/bin/python3"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<EOF
-Usage: bash scripts/build_np05j_firmware.sh [--probe-unverified]
+Usage: bash scripts/build_np05j_firmware.sh [--probe-unverified] [--preflight-only]
 
 Runs only the NP05J firmware target (clean nosb_debug build), then verifies
 the boot image and intermediate FD. It never builds ota_module, creates a
 Draft Release, or syncs update.json.
 
 By default, all NP05J preflight gates are strict. The explicit
---probe-unverified option relaxes only the required-value/presence checks for
-ACPI/DSDT.aml, firmware_extract.android_dtb_sha256, and
-firmware_extract.patched_dxe_sha256. These remain unverified; no placeholder
-file or synthetic hash/address is added to the profile. Any supplied hash is
-still format-checked. All other preflight and post-build verification checks
-remain active.
+--probe-unverified option marks/skips only the named missing evidence gates:
+DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and the missing
+NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
+remains required. Each skip is printed as PROBE_UNVERIFIED; no files, hashes,
+or memory addresses are synthesized. Supplied hashes are still format-checked.
+Use --preflight-only to exit after the read-only preflight without dispatching
+the clean build. Without it, passing preflight dispatches the build.
 EOF
     exit 0
 fi
 
 PROBE_UNVERIFIED=0
-if [ "$#" -eq 1 ] && [ "${1:-}" = "--probe-unverified" ]; then
-    PROBE_UNVERIFIED=1
-elif [ "$#" -ne 0 ]; then
-    echo "ERROR: Expected no arguments or --probe-unverified." >&2
-    exit 2
-fi
+PREFLIGHT_ONLY=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --probe-unverified)
+            PROBE_UNVERIFIED=1
+            ;;
+        --preflight-only)
+            PREFLIGHT_ONLY=1
+            ;;
+        *)
+            echo "ERROR: Expected --probe-unverified and/or --preflight-only." >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 if [ ! -x "${PYTHON}" ]; then
     echo "ERROR: Missing isolated EDK2 Python venv at ${PYTHON}." >&2
@@ -58,8 +69,8 @@ fdf_path = root / "src_overlay" / "Platforms" / "PakalaPkg" / "Pakala.fdf"
 errors = []
 if probe_unverified:
     print(
-        "PROBE_UNVERIFIED mode: only the ACPI/DSDT.aml, Android DTB hash, "
-        "and patched DXE hash presence gates are relaxed."
+        "PROBE_UNVERIFIED mode: named evidence and missing-overlay gates are "
+        "skipped only for this NP05J probe."
     )
     print(
         "PROBE_UNVERIFIED: ACPI/DSDT.aml presence/provenance is not validated; "
@@ -127,10 +138,20 @@ if isinstance(raw_count, bool) or not isinstance(raw_count, int) or raw_count <=
 
 verify = cfg.get("verify") or {}
 for key in ("expected_resolution", "apriori_order", "dxe_binary_patches", "memory_map_checks"):
-    if key not in verify or verify[key] in ("", None, {}, []):
-        errors.append(f"missing verify.{key}")
+    missing = key not in verify or verify[key] in ("", None, {}, [])
+    if missing:
+        if probe_unverified and key in ("dxe_binary_patches", "memory_map_checks"):
+            if key == "dxe_binary_patches":
+                print(
+                    "PROBE_UNVERIFIED: verify.dxe_binary_patches is empty/unset; "
+                    "no patch offsets or expected bytes are synthesized."
+                )
+        else:
+            errors.append(f"missing verify.{key}")
 
-patches = verify.get("dxe_binary_patches") or {}
+patches = verify.get("dxe_binary_patches")
+if patches is None:
+    patches = {}
 patch_hashes = ext.get("patched_dxe_sha256")
 if patch_hashes is None:
     patch_hashes = {}
@@ -141,37 +162,51 @@ if not isinstance(patch_hashes, dict):
     errors.append("firmware_extract.patched_dxe_sha256 must be an object")
     patch_hashes = {}
 if set(patches) != set(patch_hashes):
-    if probe_unverified and not patch_hashes:
-        print(
-            "PROBE_UNVERIFIED: patched DXE hash coverage is incomplete; "
-            "the extractor's strict patch/hash checks remain unchanged."
-        )
-    else:
-        errors.append("verify.dxe_binary_patches keys must match firmware_extract.patched_dxe_sha256")
+    errors.append("verify.dxe_binary_patches keys must match firmware_extract.patched_dxe_sha256")
 for name, value in patch_hashes.items():
     if not re.fullmatch(r"[0-9a-fA-F]{64}", str(value)):
         errors.append(f"firmware_extract.patched_dxe_sha256[{name!r}] must be a 64-hex SHA-256")
 
-uefi_regions = []
-for region in verify.get("memory_map_checks") or []:
-    if region.get("name") == "UEFI FD":
+raw_memory_checks = verify.get("memory_map_checks")
+memory_checks_unset = "memory_map_checks" not in verify or raw_memory_checks is None
+memory_checks_empty = isinstance(raw_memory_checks, list) and not raw_memory_checks
+if probe_unverified and (memory_checks_unset or memory_checks_empty):
+    print(
+        "PROBE_UNVERIFIED: verify.memory_map_checks is empty/unset; "
+        "the E4C candidate is not asserted to be available or handoff-safe."
+    )
+    memory_checks = []
+elif memory_checks_unset:
+    memory_checks = []
+else:
+    if not isinstance(raw_memory_checks, list):
+        errors.append("verify.memory_map_checks must be an array")
+        memory_checks = []
+    else:
+        memory_checks = raw_memory_checks
+    uefi_regions = []
+    for region in memory_checks:
+        if not isinstance(region, dict):
+            errors.append(f"invalid memory_map_checks entry: {region!r}")
+            continue
+        if region.get("name") == "UEFI FD":
+            try:
+                uefi_regions.append((parse_int(region["addr"]), parse_int(region["length"])))
+            except (KeyError, TypeError, ValueError):
+                errors.append("verify.memory_map_checks has an invalid UEFI FD entry")
+    if uefi_regions != [(0xE4C00000, 0x00400000)]:
+        errors.append("verify.memory_map_checks must map UEFI FD to [0xE4C00000, 0xE5000000)")
+    for region in memory_checks:
+        if not isinstance(region, dict) or region.get("name") == "UEFI FD":
+            continue
         try:
-            uefi_regions.append((parse_int(region["addr"]), parse_int(region["length"])))
+            start = parse_int(region["addr"])
+            end = start + parse_int(region["length"])
         except (KeyError, TypeError, ValueError):
-            errors.append("verify.memory_map_checks has an invalid UEFI FD entry")
-if uefi_regions != [(0xE4C00000, 0x00400000)]:
-    errors.append("verify.memory_map_checks must map UEFI FD to [0xE4C00000, 0xE5000000)")
-for region in verify.get("memory_map_checks") or []:
-    if region.get("name") == "UEFI FD":
-        continue
-    try:
-        start = parse_int(region["addr"])
-        end = start + parse_int(region["length"])
-    except (KeyError, TypeError, ValueError):
-        errors.append(f"invalid memory_map_checks entry: {region!r}")
-        continue
-    if start < 0xE5000000 and 0xE4C00000 < end:
-        errors.append(f"memory region {region.get('name')!r} overlaps the NP05J FD window")
+            errors.append(f"invalid memory_map_checks entry: {region!r}")
+            continue
+        if start < 0xE5000000 and 0xE4C00000 < end:
+            errors.append(f"memory region {region.get('name')!r} overlaps the NP05J FD window")
 
 required_overlay = (
     "APRIORI.inc",
@@ -185,7 +220,18 @@ required_overlay = (
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf",
 )
-if not probe_unverified:
+probe_unverified_overlay = (
+    "PcdsFixedAtBuild.dsc.inc",
+    "DeviceTreeBlob/Linux/linux-np05j.dtb",
+    "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
+    "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf",
+)
+if probe_unverified:
+    for rel in probe_unverified_overlay:
+        state = "present but not validated" if (overlay / rel).is_file() else "missing; presence gate skipped"
+        print(f"PROBE_UNVERIFIED: {rel}: {state}.")
+    required_overlay = tuple(rel for rel in required_overlay if rel not in probe_unverified_overlay)
+else:
     required_overlay += ("ACPI/DSDT.aml",)
 
 missing_overlay = [rel for rel in required_overlay if not (overlay / rel).is_file()]
@@ -230,6 +276,15 @@ if errors:
     raise SystemExit(1)
 PY
 
+if [ "${PREFLIGHT_ONLY}" -eq 1 ]; then
+    if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
+        echo "NP05J probe preflight completed; skipped evidence gates remain unverified. Build dispatch skipped."
+    else
+        echo "NP05J strict preflight passed; build dispatch skipped (--preflight-only)."
+    fi
+    exit 0
+fi
+
 export BUILD_TARGET=DEBUG
 export BUILD_FLAVOR=nosb
 export BUILD_VARIANT=nosb_debug
@@ -259,6 +314,11 @@ fi
     --variant nosb_debug \
     --output-root "${REPO_ROOT}/output"
 
-echo "=== NP05J firmware artifacts (verified) ==="
+if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
+    echo "PROBE_UNVERIFIED: only configured image assertions passed; skipped evidence gates remain unverified."
+    echo "=== NP05J probe artifacts (configured checks only) ==="
+else
+    echo "=== NP05J firmware artifacts (verified) ==="
+fi
 wc -c "${IMAGE}" "${FD}"
 sha256sum "${IMAGE}" "${FD}"

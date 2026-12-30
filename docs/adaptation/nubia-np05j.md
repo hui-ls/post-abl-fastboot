@@ -26,13 +26,22 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 本地归档旁的 `seed-notes.md` 记录归档 SHA-256、成员与本次生成状态；它不是归档成员。生成和本地复核不调用私有 seed 发布工具，不需要 `FW_SEED_GH_TOKEN`。
 
-## 预检状态与探针门禁
+## 证据边界与预检门禁
 
-- `PlatformMemoryMapLib`：缺少 XBL/ABL 交接前动态内存图。运行期 Linux 内存资源不能代替固件交接时的可用内存图。
-- `ACPI/DSDT.aml`：`PROBE_UNVERIFIED`。缺少 NP05J 专属依据；不生成占位表或借用其他机型内容。
-- `firmware_extract.patched_dxe_sha256`：`PROBE_UNVERIFIED`，保持空对象；没有经 NP05J Post-ABL 审查的补丁结果哈希。
-- `firmware_extract.android_dtb_sha256`：`PROBE_UNVERIFIED`，保持 `null`。运行时 `androidboot.dtb_idx=5` 只提供候选索引；尚未证明它对应 `vendor_boot_b.img` 中解析出的 entry 5。活动 FDT 哈希也不能替代 stock base DTB 哈希。
+### `_b` 读回件可直接支持的项目
 
-默认运行 `scripts/build_np05j_firmware.sh` 仍对上述三项执行严格预检。显式传入 `--probe-unverified` 只放开这三项的必需值/文件存在门禁，并在输出中逐项标为 `PROBE_UNVERIFIED`；不写入 DSDT、DTB、补丁、哈希或内存地址，也不改动现有 profile 值。若 profile 已提供哈希，格式校验仍执行。`verify.dxe_binary_patches`、`verify.memory_map_checks`、`PlatformMemoryMapLib` 及其他 overlay 文件门禁仍保持严格。`extract_dxe.py` 的补丁/哈希校验和构建后的 `verify_rebuilt_images.py` 也没有放宽。
+- `xbl_config_b.img` 的 SHA-256 为 `b8b6c0635d7341fda80e9bfa5f28209f343c6882489d90e78253344b93ad9b56`。其主 UEFI FDT 位于文件偏移 `0x8318`，根节点为 `qcom,pakala`，含 42 个 `/sw/uefi/int_param` 参数。NP05J 的 `PlatformConfigurationMapLib` 按这些读回值建立；为符合仓库的 Post-ABL 策略，将原厂值为 `1` 的 `EnableMultiThreading`、`EnableMultiCoreFvDecompression`、`EnableDisplayThread` 显式设为 `0`。`DloadCookieAddr` 也由此读回为 `0x01FD9000`，档案中增加了对应的构建后字节检查。配置映射的来源不代表动态内存图已验证。
+- `Panel_zte_himax_hx8874_9p06_dsc_cmd.xml` 明确给出活动分辨率 `2400x1504`，可支撑分辨率断言；它不能单独支撑完整的 `PcdsFixedAtBuild.dsc.inc`，尤其不能证明设备内存容量和其余平台 PCD。
+- `vendor_boot_b.img` 是 v4 头，DTB 区域解析出 10 个串接 FDT。候选序号 `[5]` 的根节点 model 为 `Qualcomm Technologies, Inc. SunP v2 Alt. Thermal Profile SoC`；但该分区头命令行和 bootconfig 中均没有 `dtb_idx`。已有运行态 `androidboot.dtb_idx=5` 观察尚未与这 10 个条目的选择顺序建立可复核的对应关系。若启用 DTB 提取但未指定目标 model，`extract_dxe.py` 会选择第一个 FDT；因此不能据此锁定 NP05J 的 Android DTB 哈希。当前 `bootimg.intermediate_dtb` 也未配置，Android DTB 与下述固件 Linux FDT 是不同输入。`android_dtb_model` 继续为 `null`，`android_dtb_sha256` 继续为 `null`。
 
-当前 `verify.dxe_binary_patches` 仍为空、`verify.memory_map_checks` 未配置；overlay 也缺少 `PcdsFixedAtBuild.dsc.inc`、NP05J Linux DTB、`PlatformConfigurationMapLib` 与 `PlatformMemoryMapLib` 文件。这些门禁不受探针选项影响，尤其不补造任何内存图，因此当前预检仍会停止在构建派发之前。本次仅记录探针改动，不运行构建、不临时引导、不刷写、不触发云端流程。
+### 仍未验证的项目
+
+- `verify.dxe_binary_patches` 和 `firmware_extract.patched_dxe_sha256` 保持空值。当前 seed stamp 记录 `patched_dxe_count=0`；读回的原厂 DXE 本身不能证明 Post-ABL 补丁偏移、期望字节或打补丁后的哈希。
+- 主 UEFI FDT 给出静态 XBL 布局，例如 `DXE_Heap` `[0xB90C0000,0xD65C0000)`、`RamConsole` `[0xE4A00000,0xE4C00000)`、原厂 `UEFI_FD` `[0xA7000000,0xA7400000)`。配置中的候选 FD 窗口从 `0xE4C00000` 开始，恰好接在该 `RamConsole` 之后，但未被该静态表证明为 ABL 交接时可用。Linux `/proc/iomem` 也不是该交接时刻的内存图。`verify.memory_map_checks` 继续未配置，且不创建 `PlatformMemoryMapLib` 或推定 `"Kernel Log"` 区域。
+- `DeviceTreeBlob/Linux/linux-np05j.dtb` 是固件包的必需输入：`PakalaPkg/Include/FDT.inc` 会将其加入 FV，平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
+- `PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集；不以其他机型的内存容量、品牌或显示设置补齐。
+- `ACPI/DSDT.aml` 没有 NP05J 专属依据，当前不提供占位表。
+
+默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。
+
+只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。当前跳过的若干文件仍是 DSC/FDF 的实际构建输入；在解决它们及 DXE 补丁审查前，不生成、临时引导或刷写探针镜像。
