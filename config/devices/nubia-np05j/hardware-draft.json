@@ -1,0 +1,94 @@
+{
+  "status": "inventory-only",
+  "device": {
+    "name": "红魔电竞平板 3 Pro",
+    "model": "NP05J",
+    "soc": "SM8750",
+    "reported_boot_slot": "b",
+    "source": "任务输入"
+  },
+  "observations": {
+    "kernel_command_line": {
+      "bootconfig_marker_present": true,
+      "explicit_slot_present": false,
+      "source": {
+        "file": "cmdline.txt",
+        "lines": [1]
+      }
+    },
+    "display": {
+      "panel": {
+        "driver_id": "qcom,mdss_dsi_himax_hx8874_9p06_dsc_cmd",
+        "interface": "DSI",
+        "mode": "command",
+        "compression": "DSC",
+        "source": {
+          "file": "dmesg_display.txt",
+          "lines": [73, 77]
+        }
+      },
+      "observed_modes": [
+        {
+          "horizontal_active_px": 2400,
+          "vertical_active_px": 1504,
+          "refresh_hz": 60,
+          "source": {
+            "file": "dmesg_display.txt",
+            "lines": [170]
+          }
+        },
+        {
+          "horizontal_active_px": 2400,
+          "vertical_active_px": 1504,
+          "refresh_hz": 165,
+          "source": {
+            "file": "dmesg_display.txt",
+            "lines": [172]
+          }
+        }
+      ]
+    },
+    "linux_memory_resources": {
+      "system_ram_entry_count": 13,
+      "contains_reserved_subranges": true,
+      "note": "Linux 资源条目数量不代表物理内存容量或固件内存布局。",
+      "source": {
+        "file": "iomem.txt",
+        "lines": [338, 339, 340, 341, 342, 343, 344, 345, 352, 354, 355, 361, 363, 364]
+      }
+    },
+    "partition_symlink_examples": {
+      "source_file": "partitions_b.txt",
+      "entries": [
+        { "name": "boot_b", "target": "/dev/block/sde47", "line": 17 },
+        { "name": "dtbo_b", "target": "/dev/block/sde51", "line": 32 },
+        { "name": "metadata", "target": "/dev/block/sda10", "line": 50 },
+        { "name": "super", "target": "/dev/block/sda7", "line": 96 },
+        { "name": "userdata", "target": "/dev/block/sda12", "line": 106 }
+      ],
+      "note": "符号链接清单不包含分区容量，也不能证明采集时的活动槽。"
+    }
+  },
+  "pending_confirmation": [
+    {
+      "field": "device.model_and_soc",
+      "status": "待确认",
+      "verification_source": "OEM 机型规格或原厂系统只读设备属性。"
+    },
+    {
+      "field": "active_boot_slot",
+      "status": "待确认",
+      "verification_source": "原厂系统的 ro.boot.slot_suffix 或只读启动槽信息。"
+    },
+    {
+      "field": "display.full_supported_mode_list",
+      "status": "待确认",
+      "verification_source": "原厂系统的只读显示模式列表；现有日志只证明实际出现过的模式。"
+    },
+    {
+      "field": "partition_capacity_bytes",
+      "status": "待确认",
+      "verification_source": "原厂系统的只读块设备容量元数据，统一换算为字节。"
+    }
+  ]
+}
