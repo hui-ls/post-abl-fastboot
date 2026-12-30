@@ -1,5 +1,6 @@
 {
   "status": "inventory-only",
+  "scope": "硬件观测草稿。放在 inventory/ 下，避免被设备构建矩阵发现。",
   "device": {
     "name": "红魔电竞平板 3 Pro",
     "model": "NP05J",
