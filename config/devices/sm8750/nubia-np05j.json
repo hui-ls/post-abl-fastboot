@@ -6,6 +6,7 @@
   "package": "PakalaPkg",
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",
+  "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
   "_note": "实验分支离线验证用：E4C 地址仅为候选值；未完成完整 _b 备份及 UEFI/ABL 交接前内存图核验前，不得临时引导或刷写。",
   "bootshim": {
     "uefi_base": "0xE4C00000",
