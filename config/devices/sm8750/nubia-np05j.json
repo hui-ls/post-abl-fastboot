@@ -12,9 +12,9 @@
     "uefi_size": null
   },
   "bootimg": {
-    "header_version": null,
-    "output_image_name": null,
-    "intermediate_fd_name": null
+    "header_version": 4,
+    "output_image_name": "uefi_np05j_nosb_v4.img",
+    "intermediate_fd_name": "SM8750_EFI_NP05J_NOSB.fd"
   },
   "oem_profile": {},
   "verify": {},
