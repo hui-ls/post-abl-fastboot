@@ -17,7 +17,9 @@
     "intermediate_fd_name": "SM8750_EFI_NP05J_NOSB.fd"
   },
   "oem_profile": {},
-  "verify": {},
+  "verify": {
+    "expected_resolution": [2400, 1504]
+  },
   "release": {
     "generate_update_json": false
   }
