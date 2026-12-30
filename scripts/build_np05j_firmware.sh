@@ -18,8 +18,8 @@ Draft Release, or syncs update.json.
 
 By default, all NP05J preflight gates are strict. The explicit
 --probe-unverified option marks/skips only the named missing evidence gates:
-DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and the missing
-NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
+DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and unverified or
+missing NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
 remains required. Each skip is printed as PROBE_UNVERIFIED; no files, hashes,
 or memory addresses are synthesized. Supplied hashes are still format-checked.
 Use --preflight-only to exit after the read-only preflight without dispatching

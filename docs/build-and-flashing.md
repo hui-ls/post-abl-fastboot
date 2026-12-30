@@ -150,7 +150,7 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 `ota_module` 目标由 `scripts/build.sh` 独立派发至 `android_ota/build_module.sh` 执行全量编译、主机单元测试并同步产物至 `output/target/common/pabl_ota_bridge.zip`。
 
-`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：默认所有预检严格；`--probe-unverified` 只将未建立的 DXE 补丁/哈希、Android DTB 哈希、内存图声明，以及缺失的 DSDT、PCD、Linux 固件 FDT 和 `PlatformMemoryMapLib` 文件标为 `PROBE_UNVERIFIED` 并跳过对应预检门禁，不合成文件、哈希或内存地址。`PlatformConfigurationMapLib` 仍为必需项。添加 `--preflight-only` 可在预检结束后退出且不派发构建；不带此选项时，探针预检通过仍会派发干净固件构建，不能据此推断镜像可构建或可安全启动。NP05J 的缺失文件仍是 DSC/FDF 实际构建输入，DXE 行为也尚未完成 Post-ABL 审查。该入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
+`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：默认所有预检严格；`--probe-unverified` 只将未建立的 DXE 补丁/哈希、Android DTB 哈希、内存图声明，以及未验证或缺失的 DSDT、PCD、Linux 固件 FDT 和 `PlatformMemoryMapLib` 文件标为 `PROBE_UNVERIFIED` 并跳过对应预检门禁，不合成文件、哈希或内存地址。当前 PCD 与 `PlatformMemoryMapLib` 文件只是草稿：PCD 仅设置读回支持的 2400x1504 显示几何；XBL 静态 `/soc/memorymap` 不等于 ABL 动态交接图，E4C 仍是未证明安全的候选范围。`PlatformConfigurationMapLib` 仍为必需项。`bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only` 可在已具备 WSL2 Ubuntu 22.04 与隔离 Python venv 的环境中执行只读门禁检查，并在预检后退出、不派发 `build.sh`；它不解析/构建 EDK2，也不能证明镜像可构建或可安全启动。若不带 `--preflight-only`，探针预检通过仍会派发干净固件构建。NP05J 的缺失文件仍是 DSC/FDF 实际构建输入，DXE 行为也尚未完成 Post-ABL 审查。该入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
 
 ## 3. 刷入与测试
 
