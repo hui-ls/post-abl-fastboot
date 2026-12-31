@@ -56,6 +56,13 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 - `DRAFT_UNVERIFIED / TODO`：`PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集，尤其没有 `PcdSystemMemorySize`；不以其他机型的内存容量、品牌或显示设置补齐。
 - `DRAFT_UNVERIFIED / TODO`：`ACPI/DSDT.aml` 没有 NP05J 专属来源，也未确认可采用 36 字节开源桩，当前不提供占位表。
 
+### DXE GUID 与 UFSDxe 复位/EBS 静态核对
+
+- `CmdDbDxe.efi` 中目标 GUID 的小端字节只在 `.data` RVA/raw `0x6058` 出现一次。它虽是数据常量，却不是未使用常量：`0x1438–0x1464` 将该 GUID（`x1`）、Handle 槽 `0x6160`（`x0`）、接口 `0x6098`（`x2`）和空终止参数（`x3=0`）传给 `gBS+0x148` 的间接尾调用，即 `InstallMultipleProtocolInterfaces`。`gBS` 从 `EFI_SYSTEM_TABLE+0x60` 保存到全局 RVA `0x6180`；前置 helper `0x254C` 返回零才走安装路径，否则返回 `EFI_UNSUPPORTED`。这确认了 CmdDbDxe 的静态 Producer 路径，不证明运行时安装成功；调用是间接 `br x4`，不是直接 `bl`。
+- UFSDxe 的 ExitBootServices Group 回调 `0x3C98` 由 `CreateEventEx@0x4A9C` 注册。RVA `0x225A8` 的一次性标志只保护八项 LUN 同步循环，不保护其后的 `OsTypeString` 和设备模式路径。
+- 回调在 `0x3D28` 查询 `OsTypeString`，再由 `0x86CC` 与字面量 `"WP"`（RVA `0x1B9A8`）做区分大小写的精确比较。查询 helper 的返回状态没有被调用方检查；本地缓冲区预先清零，查询未就绪且未写入时会以空字符串继续比较。恰好等于 `"WP"` 时跳过该处的模式调用；否则调用 `0xB220(arg=3)`，仅当其返回零时再调用 `0xB19C(arg=1)`。错误分支记录状态；该 EBS 路径没有显式检查接口指针是否为空。
+- 复位包装路径 `0x3F1C` 先调用 `0x3C98`，之后若接口指针非空，会不受 `OsTypeString` 门控地再次调用 `0xB220(arg=3)`；成功后转到 `0xAF2C`（`x0=0, w1=0`）。因此复位路径可能连续尝试两次 `0xB220`；这只是静态风险，未证明实机触发或调用成功。
+
 默认严格预检保持不变。未关闭的证据 gate 统一标为 `DRAFT_UNVERIFIED / TODO`。脚本参数 `--probe-unverified` 是单独的显式探针机制：它会跳过部分空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，以及 `FDT.inc` 中包含 Linux DTB 的整个 freeform；严格构建保留两者，且不生成替代 ACPI 表或 DTB。
 
 只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。探针省略 DSDT 与 Linux FDT 不代表 ACPI 或 FDT 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺少这两项的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。
