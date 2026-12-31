@@ -62,7 +62,29 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 ## 刷前 / 9008 回退核对单
 
-当前状态为 NO-GO：此清单只用于收集和复核证据，不是刷写授权，也不包含写入命令。所有回读件必须来自同一 NP05J 设备和可证明一致的 `_b` 固件基线；不得把 `_a`、TB522 或其他日期/版本的分区混入回退集。文件路径、字节数、SHA-256 和副本位置应在本地核对记录中填写，不要把设备序列号或个人标识提交到仓库。
+来源一致性门禁已解除：设备所有者确认 `D:\3pro\beifen\weihuisuo\np05j-b-backup\` 是 NP05J 同设备、同次读回的完整 `_b` 基线。该结论只解除备份来源不一致这一项；整机状态仍为 NO-GO，`build_ready` 仍为 `false`，不代表内存图、PCD、DXE、FDT 或 DSDT 已验证，也不是构建、临时引导或刷写授权。
+
+该目录包含以下 15 个分区读回文件，以及 `rawprogram0.xml` 至 `rawprogram5.xml` 六个映射文件。15/15 文件均非空，字节数与同目录 rawprogram XML 对应条目的 `num_partition_sectors × SECTOR_SIZE_IN_BYTES` 一致；头部与结构检查未发现明显损坏。
+
+| 分区文件 | 字节 | SHA-256 | 头部 / 结构检查 | 与旧 `np05j_b_backup/` 比对 |
+| --- | ---: | --- | --- | --- |
+| `abl_b.img` | 1,048,576 | `78623b690b6b31ed9dcda161acb7d815efde9a95db32cb60f4929f4e006fbe73` | ELF32；程序头表及文件段边界在文件内 | SHA-256 一致 |
+| `boot_b.img` | 100,663,296 | `b53d9845ef6e94354cdbeb75a57e6ea8ca0578874212acfba879aa976a157f5d` | `ANDROID!`；v4；载荷边界合理 | SHA-256 一致 |
+| `init_boot_b.img` | 8,388,608 | `97f10d95481acec45a7b53aa58b83c487e517ea3548ce81d2e3a331d39a8b54d` | `ANDROID!`；v4；载荷边界合理 | SHA-256 一致 |
+| `uefi_b.img` | 5,242,880 | `44b3d5d81040ed5f48ab80abb185d53d4f1cd80f12241089fef45b18d65b307c` | ELF64；程序头表及文件段边界在文件内 | SHA-256 一致 |
+| `vendor_boot_b.img` | 100,663,296 | `40530ed4954e390d12189eda7887b89e7cdaa7722d27b20ffd64aae3a819b5a1` | `VNDRBOOT`；v4、4096 页；DTB 区域边界合理 | SHA-256 一致 |
+| `xbl_b.img` | 3,670,016 | `99ef8190034e57173cdc2c300377f56d3d62c7f2dab41034acea57d2d27f907e` | ELF32；程序头表及文件段边界在文件内；`e_machine=243` 尚未作格式语义判定 | SHA-256 一致 |
+| `xbl_config_b.img` | 524,288 | `b8b6c0635d7341fda80e9bfa5f28209f343c6882489d90e78253344b93ad9b56` | ELF64；程序头表及文件段边界在文件内；`0x8318` 有 FDT magic；`e_machine=1` 尚未作格式语义判定 | SHA-256 一致 |
+| `dtbo_b.img` | 25,165,824 | `cca9d2cb5524729aea9e9858cee36e2c35b946f7f38861469c4f5c5ffa1752a4` | DT table 头部有效；37/37 条目边界、FDT magic 与 DTB 长度匹配 | 旧目录无此文件；旧 GeekFlashTool 读回件当前不可访问，不能做历史哈希比对 |
+| `vbmeta_b.img` | 65,536 | `34f5ae09d45628f86a653d083824d2eda786c9417744fb4b4e3c182e10d34793` | `AVB0`；auth/aux 区域边界合理 | SHA-256 一致 |
+| `vbmeta_system_b.img` | 65,536 | `b600eec0df060d55ac351d887a449c253adfd7c3fc5a9e8fca2ee11725e0c813` | `AVB0`；auth/aux 区域边界合理 | SHA-256 一致 |
+| `pvmfw_b.img` | 1,048,576 | `9aa8a053268ede7bc57e60eede05e2b2898d2594ce81546d58a3664ad73af9ee` | `ANDROID!`；v3；载荷边界合理 | 旧目录无此文件 |
+| `gpt_main4.bin` | 24,576 | `4485f6e2ce8068465ee36c74ed5f9d8198514949af0879866a6baefdae4fcb20` | MBR 签名有效；GPT 位于 `0x1000`；header 与分区项 CRC 通过（96 项）；无单独 `PrimaryGPT` 文件 | 旧目录无此文件 |
+| `devcfg_b.img` | 131,072 | `cb6e8b8517f6aaa8f3bac335ca0e158d6bf6ac31c7a73ee50bec9ea386e566a9` | ELF64；程序头表及文件段边界在文件内 | 旧目录无此文件 |
+| `tz_b.img` | 5,242,880 | `ae063a3148317acbf60ea3357e0569df7cdb062aa55cb18fb741b36250a97f34` | ELF64；程序头表及文件段边界在文件内 | 旧目录无此文件 |
+| `aop_b.img` | 524,288 | `a8ff888012af99d89b976369e62a17dd6725e5359596bd98e3e38b9d1deb067d` | ELF32；程序头表及文件段边界在文件内；`e_machine=243` 尚未作格式语义判定 | 旧目录无此文件 |
+
+与旧 `np05j_b_backup/` 的 9 个同名文件哈希全部一致：7 个必选分区（除 `dtbo_b` 外）及 `vbmeta_b`、`vbmeta_system_b`。此前记录的 `GeekFlashTool_Readback_*` 目录当前在本机工作区不可访问，因此无法重算旧 `dtbo_b` 的哈希；但完整同次读回基线已由设备所有者确认。六个 rawprogram XML 的 `readbackverify="false"`，它们能佐证分区映射和预期长度，不能替代读回校验或哈希清单。上述 ELF 检查是通用结构检查；`xbl_b`、`xbl_config_b`、`aop_b` 的 `e_machine` 字段尚未用 Qualcomm 专用工具作语义验证。
 
 | 分区 | 必须核对并记录 | 完成 |
 | --- | --- | --- |
@@ -73,9 +95,7 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 | `vendor_boot_b` | 原始读回文件；字节数与 SHA-256；记录 DTB 条目盘点；确认与 `boot_b` / `init_boot_b` 属于同一基线。 | [ ] |
 | `xbl_b` | 原始读回文件；字节数与 SHA-256；确认机型、槽位及签名/版本来源；回退副本可读。 | [ ] |
 | `xbl_config_b` | 原始读回文件；字节数与 SHA-256；确认与 `xbl_b` 配套；回退副本可读。 | [ ] |
-| `dtbo_b` | 原始读回文件；字节数与 SHA-256；确认与同一 `_b` 固件基线对应，不接受仅凭文件名推定。 | [ ] |
-
-本次只读文件盘点中，前七项可在 `np05j_b_backup/` 找到；`dtbo_b.img` 位于另一份 readback 目录，当前没有证据证明两处读回属于同一采集/固件基线。因此整组回退集仍为 `DRAFT_UNVERIFIED / TODO`，在完成关联和逐项校验前不得视为完整备份。
+| `dtbo_b` | 原始读回文件；字节数与 SHA-256；确认 DT table 结构及 37 个条目边界；基线来源已由设备所有者确认为同次读回。 | [ ] |
 
 ### 写入前门禁
 
