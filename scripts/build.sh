@@ -242,6 +242,19 @@ if [ "${HAS_ALL_DEVICES}" -eq 1 ] && [ "${HAS_SPECIFIC_DEVICE}" -eq 1 ]; then
     exit 1
 fi
 
+TRIAL_MODE="${PABL_NP05J_UNVERIFIED_TRIAL:-0}"
+if [ "${TRIAL_MODE}" != "0" ] && [ "${TRIAL_MODE}" != "1" ]; then
+    echo "ERROR: PABL_NP05J_UNVERIFIED_TRIAL must be 0 or 1." >&2
+    exit 1
+fi
+if [ "${TRIAL_MODE}" = "1" ]; then
+    if [ "${#PARSED_TOKENS[@]}" -ne 1 ] || \
+       [ "${PARSED_TOKENS[0]:-}" != "sm8750/nubia-np05j" ]; then
+        echo "ERROR: UNVERIFIED_TRIAL is restricted to the explicit sm8750/nubia-np05j target." >&2
+        exit 1
+    fi
+fi
+
 # Flatten targets in execution order: device firmware first, then ota_module.
 RESOLVED_TARGETS=()
 RESOLVED_KINDS=()
@@ -320,6 +333,9 @@ for i in "${!RESOLVED_TARGETS[@]}"; do
     target="${RESOLVED_TARGETS[$i]}"
     kind="${RESOLVED_KINDS[$i]}"
     log_name="${target//\//_}.log"
+    if [ "${TRIAL_MODE}" = "1" ]; then
+        log_name="sm8750_nubia-np05j_UNVERIFIED_TRIAL.log"
+    fi
     log_file="${LOG_DIR}/${log_name}"
 
     if [ "${kind}" = "ota_module" ]; then

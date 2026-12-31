@@ -10,50 +10,64 @@ PYTHON="${WORK_DIR}/venv/bin/python3"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<EOF
-Usage: bash scripts/build_np05j_firmware.sh [--probe-unverified] [--preflight-only]
+Usage: bash scripts/build_np05j_firmware.sh [--unverified-trial] [--system-memory-size <bytes>] [--preflight-only]
 
-Runs only the NP05J firmware target (clean nosb_debug build), then verifies
-the boot image and intermediate FD. It never builds ota_module, creates a
-Draft Release, or syncs update.json.
+Runs only the NP05J firmware target (clean nosb_debug build). Strict mode
+still requires every NP05J evidence gate and runs the full image verifier.
+The explicit --unverified-trial mode is a separate, NP05J-only experiment:
+it omits only the NP05J DSDT and Linux firmware DTB FDF members, uses a
+trial-only PcdSystemMemorySize candidate, and skips strict image verification.
+It never builds ota_module, creates a Draft Release, or syncs update.json.
 
-By default, all NP05J preflight gates are strict. The explicit
---probe-unverified option marks/skips only the named missing evidence gates:
-DXE patches/hashes, Android DTB hash, memory-map checks, DSDT, and unverified or
-missing NP05J PCD/Linux-FDT/PlatformMemoryMapLib overlays. PlatformConfigurationMapLib
-remains required. Each skip is printed as PROBE_UNVERIFIED; no files, hashes,
-or memory addresses are synthesized. For this NP05J probe only, the missing
-DSDT.aml and Linux DTB FDF members are omitted; no replacement ACPI table or DTB
-is created. Supplied hashes are still format-checked.
-Use --preflight-only to exit after the read-only preflight without dispatching
-the clean build. Without it, passing preflight dispatches the build.
+The default trial PcdSystemMemorySize candidate is 0x300000000 (12 GiB); it is
+not a verified NP05J RAM size. --system-memory-size changes that local trial
+value and is accepted only with --unverified-trial.
+Use --preflight-only to exit after preflight without dispatching the build.
 EOF
     exit 0
 fi
 
-PROBE_UNVERIFIED=0
+UNVERIFIED_TRIAL=0
 PREFLIGHT_ONLY=0
-unset PABL_PROBE_OMIT_NP05J_DSDT
-unset PABL_PROBE_OMIT_NP05J_LINUX_DTB
+SYSTEM_MEMORY_SIZE="0x300000000"
+SYSTEM_MEMORY_SIZE_SET=0
+unset PABL_NP05J_UNVERIFIED_TRIAL
+unset PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --probe-unverified)
-            PROBE_UNVERIFIED=1
+        --unverified-trial)
+            UNVERIFIED_TRIAL=1
+            ;;
+        --system-memory-size)
+            if [ "$#" -lt 2 ]; then
+                echo "ERROR: --system-memory-size requires a byte count (for example 0x300000000)." >&2
+                exit 2
+            fi
+            SYSTEM_MEMORY_SIZE="$2"
+            SYSTEM_MEMORY_SIZE_SET=1
+            shift
             ;;
         --preflight-only)
             PREFLIGHT_ONLY=1
             ;;
         *)
-            echo "ERROR: Expected --probe-unverified and/or --preflight-only." >&2
+            echo "ERROR: Expected --unverified-trial, --system-memory-size <bytes>, and/or --preflight-only." >&2
             exit 2
             ;;
     esac
     shift
 done
 
-if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
-    export PABL_PROBE_OMIT_NP05J_DSDT=1
-    export PABL_PROBE_OMIT_NP05J_LINUX_DTB=1
-    echo "PROBE_UNVERIFIED: Pakala FDF will omit NP05J DSDT.aml and Linux DTB inputs; no replacement ACPI table or DTB is generated."
+if [ "${SYSTEM_MEMORY_SIZE_SET}" -eq 1 ] && [ "${UNVERIFIED_TRIAL}" -ne 1 ]; then
+    echo "ERROR: --system-memory-size is a trial-only override; add --unverified-trial." >&2
+    exit 2
+fi
+
+if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
+    export PABL_NP05J_UNVERIFIED_TRIAL=1
+    export PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE="${SYSTEM_MEMORY_SIZE}"
+    echo "UNVERIFIED_TRIAL: only NP05J DSDT.aml and Linux firmware DTB FDF members will be omitted; no replacement files are generated."
+    echo "UNVERIFIED_TRIAL: PcdSystemMemorySize candidate=${SYSTEM_MEMORY_SIZE} (not validated for NP05J)."
 fi
 
 if [ ! -x "${PYTHON}" ]; then
@@ -61,7 +75,7 @@ if [ ! -x "${PYTHON}" ]; then
     exit 1
 fi
 
-"${PYTHON}" - "${REPO_ROOT}" "${DEVICE_SPEC}" "${PROBE_UNVERIFIED}" <<'PY'
+"${PYTHON}" - "${REPO_ROOT}" "${DEVICE_SPEC}" "${UNVERIFIED_TRIAL}" "${SYSTEM_MEMORY_SIZE}" <<'PY'
 import json
 import re
 import sys
@@ -69,7 +83,8 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 device_spec = sys.argv[2]
-probe_unverified = sys.argv[3] == "1"
+unverified_trial = sys.argv[3] == "1"
+trial_system_memory_size_raw = sys.argv[4]
 soc, device = device_spec.split("/", 1)
 config_path = root / "config" / "devices" / soc / f"{device}.json"
 overlay = root / "src_overlay" / "Platforms" / "PakalaPkg" / "Device" / device
@@ -77,19 +92,32 @@ cache = root / "extracted" / soc / device
 fdf_path = root / "src_overlay" / "Platforms" / "PakalaPkg" / "Pakala.fdf"
 
 errors = []
-if probe_unverified:
+if unverified_trial:
     print(
-        "PROBE_UNVERIFIED mode: named evidence and missing-overlay gates are "
-        "skipped only for this NP05J probe."
+        "UNVERIFIED_TRIAL mode: strict evidence approval is not implied; "
+        "build_ready remains false."
     )
     print(
-        "PROBE_UNVERIFIED: ACPI/DSDT.aml is not validated and its FDF member "
-        "will be omitted; no replacement table is created."
+        "UNVERIFIED_TRIAL: ACPI/DSDT.aml is not validated and its NP05J FDF "
+        "member will be omitted; no replacement table is created."
     )
     print(
-        "PROBE_UNVERIFIED: DeviceTreeBlob/Linux/linux-np05j.dtb will be "
-        "omitted from its FDF freeform; no replacement DTB is created."
+        "UNVERIFIED_TRIAL: DeviceTreeBlob/Linux/linux-np05j.dtb will be "
+        "omitted from its NP05J FDF freeform; no replacement DTB is created."
     )
+    try:
+        trial_system_memory_size = int(trial_system_memory_size_raw, 0)
+        if not (0 < trial_system_memory_size <= 0xFFFFFFFFFFFFFFFF):
+            raise ValueError("outside UINT64 range")
+        if trial_system_memory_size % 0x1000:
+            raise ValueError("not page-aligned")
+    except ValueError as exc:
+        errors.append(f"invalid trial PcdSystemMemorySize {trial_system_memory_size_raw!r}: {exc}")
+    else:
+        print(
+            "UNVERIFIED_TRIAL: PcdSystemMemorySize candidate="
+            f"0x{trial_system_memory_size:X}; this is a local trial value, not a verified RAM size."
+        )
 if not config_path.is_file():
     errors.append(f"missing device profile: {config_path}")
     cfg = {}
@@ -117,6 +145,8 @@ if bootimg.get("intermediate_fd_name") != "SM8750_EFI_NP05J_NOSB.fd":
     errors.append("bootimg.intermediate_fd_name must be SM8750_EFI_NP05J_NOSB.fd")
 
 ext = cfg.get("firmware_extract") or {}
+if unverified_trial and (ext.get("status") or {}).get("build_ready") is not False:
+    errors.append("UNVERIFIED_TRIAL requires firmware_extract.status.build_ready to remain false")
 for key in (
     "baseline_version",
     "uefi_elf_sha256",
@@ -128,15 +158,15 @@ for key in (
 for key in ("android_dtb_sha256", "patched_dxe_sha256"):
     value = ext.get(key)
     missing = key not in ext or value in ("", None, {})
-    if probe_unverified:
+    if unverified_trial:
         print(
-            f"PROBE_UNVERIFIED: firmware_extract.{key} is not established by "
+            f"UNVERIFIED_TRIAL: firmware_extract.{key} is not established by "
             "this preflight; its configured value is left unchanged."
         )
     if missing:
-        if probe_unverified:
+        if unverified_trial:
             print(
-                f"PROBE_UNVERIFIED: firmware_extract.{key} is unset/empty; "
+                f"UNVERIFIED_TRIAL: firmware_extract.{key} is unset/empty; "
                 "no value was synthesized."
             )
         else:
@@ -154,11 +184,16 @@ verify = cfg.get("verify") or {}
 for key in ("expected_resolution", "apriori_order", "dxe_binary_patches", "memory_map_checks"):
     missing = key not in verify or verify[key] in ("", None, {}, [])
     if missing:
-        if probe_unverified and key in ("dxe_binary_patches", "memory_map_checks"):
+        if unverified_trial and key in ("dxe_binary_patches", "memory_map_checks"):
             if key == "dxe_binary_patches":
                 print(
-                    "PROBE_UNVERIFIED: verify.dxe_binary_patches is empty/unset; "
+                    "UNVERIFIED_TRIAL: verify.dxe_binary_patches is empty/unset; "
                     "no patch offsets or expected bytes are synthesized."
+                )
+            elif key == "memory_map_checks":
+                print(
+                    "UNVERIFIED_TRIAL: verify.memory_map_checks is empty/unset; "
+                    "no ABL handoff-safe ranges are asserted."
                 )
         else:
             errors.append(f"missing verify.{key}")
@@ -184,9 +219,9 @@ for name, value in patch_hashes.items():
 raw_memory_checks = verify.get("memory_map_checks")
 memory_checks_unset = "memory_map_checks" not in verify or raw_memory_checks is None
 memory_checks_empty = isinstance(raw_memory_checks, list) and not raw_memory_checks
-if probe_unverified and (memory_checks_unset or memory_checks_empty):
+if unverified_trial and (memory_checks_unset or memory_checks_empty):
     print(
-        "PROBE_UNVERIFIED: verify.memory_map_checks is empty/unset; "
+        "UNVERIFIED_TRIAL: verify.memory_map_checks is empty/unset; "
         "the E4C candidate is not asserted to be available or handoff-safe."
     )
     memory_checks = []
@@ -228,29 +263,36 @@ required_overlay = (
     "DXE.dsc.inc",
     "DXE.inc",
     "PcdsFixedAtBuild.dsc.inc",
-    "DeviceTreeBlob/Linux/linux-np05j.dtb",
     "Library/PlatformConfigurationMapLib/PlatformConfigurationMapLib.c",
     "Library/PlatformConfigurationMapLib/PlatformConfigurationMapLib.inf",
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
     "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf",
 )
-probe_unverified_overlay = (
-    "PcdsFixedAtBuild.dsc.inc",
-    "DeviceTreeBlob/Linux/linux-np05j.dtb",
-    "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
-    "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf",
-)
-if probe_unverified:
-    for rel in probe_unverified_overlay:
-        state = "present but not validated" if (overlay / rel).is_file() else "missing; presence gate skipped"
-        print(f"PROBE_UNVERIFIED: {rel}: {state}.")
-    required_overlay = tuple(rel for rel in required_overlay if rel not in probe_unverified_overlay)
+if unverified_trial:
+    for rel in ("ACPI/DSDT.aml", "DeviceTreeBlob/Linux/linux-np05j.dtb"):
+        state = "present but omitted" if (overlay / rel).is_file() else "missing and omitted"
+        print(f"UNVERIFIED_TRIAL: {rel}: {state} by the explicit NP05J trial path.")
 else:
-    required_overlay += ("ACPI/DSDT.aml",)
+    required_overlay += (
+        "ACPI/DSDT.aml",
+        "DeviceTreeBlob/Linux/linux-np05j.dtb",
+    )
 
 missing_overlay = [rel for rel in required_overlay if not (overlay / rel).is_file()]
 if missing_overlay:
     errors.append("missing NP05J overlay files: " + ", ".join(missing_overlay))
+if unverified_trial:
+    pcd_path = overlay / "PcdsFixedAtBuild.dsc.inc"
+    pcd_text = pcd_path.read_text(encoding="utf-8") if pcd_path.is_file() else ""
+    if not re.search(
+        r"(?mi)^\s*gArmTokenSpaceGuid\.PcdSystemMemorySize\s*\|"
+        r"\$\(PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE\)\s*$",
+        pcd_text,
+    ):
+        errors.append(
+            "NP05J PcdsFixedAtBuild.dsc.inc must use the trial-only "
+            "PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE override"
+        )
 if (overlay / "Binaries").exists():
     errors.append("proprietary Binaries/ must be extracted locally, not stored under src_overlay")
 if not (cache / ".extract_stamp.json").is_file() or not (cache / "Binaries").is_dir():
@@ -284,15 +326,20 @@ if not re.search(
     errors.append("NP05J Defines.dsc.inc must set FD_BASE_ADDRESS to the 0xE4C00000 candidate")
 
 if errors:
-    print("ERROR: NP05J firmware target is not build-ready:", file=sys.stderr)
+    message = (
+        "NP05J UNVERIFIED_TRIAL preflight failed:"
+        if unverified_trial
+        else "NP05J strict preflight failed:"
+    )
+    print(f"ERROR: {message}", file=sys.stderr)
     for error in errors:
         print(f"  - {error}", file=sys.stderr)
     raise SystemExit(1)
 PY
 
 if [ "${PREFLIGHT_ONLY}" -eq 1 ]; then
-    if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
-        echo "NP05J probe preflight completed; skipped evidence gates remain unverified. Build dispatch skipped."
+    if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
+        echo "NP05J UNVERIFIED_TRIAL preflight completed; strict image verification remains skipped. Build dispatch skipped."
     else
         echo "NP05J strict preflight passed; build dispatch skipped (--preflight-only)."
     fi
@@ -323,15 +370,46 @@ if [ "${FD_SIZE}" -ne 4194304 ]; then
     exit 1
 fi
 
-"${PYTHON}" "${REPO_ROOT}/scripts/verify_rebuilt_images.py" \
-    --device-spec "${DEVICE_SPEC}" \
-    --variant nosb_debug \
-    --output-root "${REPO_ROOT}/output"
+if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
+    TRIAL_IMAGE="${PRODUCT_OUT}/images/uefi_np05j_nosb_v4_UNVERIFIED_TRIAL.img"
+    TRIAL_FD="${PRODUCT_OUT}/intermediates/SM8750_EFI_NP05J_NOSB_UNVERIFIED_TRIAL.fd"
+    mv -f "${IMAGE}" "${TRIAL_IMAGE}"
+    mv -f "${FD}" "${TRIAL_FD}"
+    IMAGE="${TRIAL_IMAGE}"
+    FD="${TRIAL_FD}"
+    "${PYTHON}" - "${PRODUCT_OUT}/UNVERIFIED_TRIAL_BUILD.json" "${SYSTEM_MEMORY_SIZE}" <<'PY'
+import json
+import sys
+from pathlib import Path
 
-if [ "${PROBE_UNVERIFIED}" -eq 1 ]; then
-    echo "PROBE_UNVERIFIED: only configured image assertions passed; skipped evidence gates remain unverified."
-    echo "=== NP05J probe artifacts (configured checks only) ==="
+meta_path = Path(sys.argv[1])
+memory_size = int(sys.argv[2], 0)
+meta = {
+    "artifact_status": "UNVERIFIED_TRIAL",
+    "build_ready": False,
+    "strict_image_verification": "SKIPPED",
+    "trial_system_memory_size_candidate": f"0x{memory_size:X}",
+    "trial_uefi_fd_candidate": {
+        "base": "0xE4C00000",
+        "size": "0x00400000",
+        "end_exclusive": "0xE5000000",
+        "status": "UNVERIFIED_TRIAL",
+    },
+    "omitted_fdf_members": [
+        "NP05J DSDT.aml",
+        "NP05J Linux firmware DTB",
+    ],
+}
+meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+PY
+    echo "UNVERIFIED_TRIAL: full verify_rebuilt_images.py checks were intentionally not run."
+    echo "UNVERIFIED_TRIAL: PcdSystemMemorySize=${SYSTEM_MEMORY_SIZE}; FD candidate=[0xE4C00000, 0xE5000000)."
+    echo "=== NP05J UNVERIFIED_TRIAL artifacts (not verified for boot or flash) ==="
 else
+    "${PYTHON}" "${REPO_ROOT}/scripts/verify_rebuilt_images.py" \
+        --device-spec "${DEVICE_SPEC}" \
+        --variant nosb_debug \
+        --output-root "${REPO_ROOT}/output"
     echo "=== NP05J firmware artifacts (verified) ==="
 fi
 wc -c "${IMAGE}" "${FD}"

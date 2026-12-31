@@ -20,11 +20,16 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 import device_config  # noqa: E402
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
-PROBE_UNVERIFIED_NOTICE = (
-    "PROBE_UNVERIFIED\n"
-    "This NP05J exploratory artifact was built with named evidence gates skipped.\n"
-    "The probe omits the unverified NP05J DSDT.aml and Linux DTB FDF members; no replacement ACPI table or DTB is supplied.\n"
-    "Build success does not establish boot or flashing safety. DO NOT FLASH.\n"
+UNVERIFIED_TRIAL_NOTICE = (
+    "UNVERIFIED_TRIAL\n"
+    "NP05J-only exploratory build. The NP05J DSDT.aml and Linux firmware DTB FDF members were omitted; "
+    "no replacement ACPI table or DTB is supplied.\n"
+    "The full strict image verifier was not run. build_ready remains false.\n"
+    "DXE patch/hash, Android DTB identity, and ABL memory-map checks remain unverified; no evidence was synthesized.\n"
+    "PcdSystemMemorySize candidate: {trial_system_memory_size}; this is not a verified NP05J RAM size.\n"
+    "UEFI FD candidate: [0xE4C00000, 0xE5000000); not proven available by the ABL handoff map.\n"
+    "Not established safe to boot or flash. If separately proceeding, use temporary fastboot boot only; "
+    "never fastboot flash or include this artifact in a release/update.json.\n"
 )
 
 
@@ -69,8 +74,14 @@ def compute_sha256sums(dist_dir: Path, exclude_names: set[str]) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
+def unverified_trial_notice(system_memory_size: int) -> bytes:
+    return UNVERIFIED_TRIAL_NOTICE.format(
+        trial_system_memory_size=f"0x{system_memory_size:X}"
+    ).encode("utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Package product build outputs for release distribution.")
+    parser = argparse.ArgumentParser(description="Package product build outputs or an isolated NP05J trial artifact.")
     parser.add_argument("--device-spec", default="", help="Device profile '<soc>/<device>' (overrides --soc/--device)")
     parser.add_argument("--soc", default="sm8750", help="Target SoC directory under output/target/product/")
     parser.add_argument("--device", default="lenovo-tb522", help="Target device directory")
@@ -83,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Build date stamp YYYYMMDD (default: UTC today)",
     )
     parser.add_argument("--output-root", default=str(ROOT / "output"), help="Root output directory")
-    parser.add_argument("--dist-dir", default="", help="Destination dist directory (default: <output-root>/dist/<soc>/<device>)")
+    parser.add_argument("--dist-dir", default="", help="Destination directory (trial defaults to a dedicated UNVERIFIED_TRIAL subdirectory)")
     parser.add_argument("--module-zip", default="", help="Optional path to pabl_ota_bridge.zip")
     parser.add_argument("--tag", default="", help="Optional Git release tag for update.json")
     parser.add_argument("--generate-update-json", action="store_true", help="Generate update.json in dist-dir")
@@ -103,9 +114,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--short-sha", default="", help="Git short SHA")
     parser.add_argument("--meta-out", default="", help="Optional path to write shell-sourceable BUILD_META.env")
     parser.add_argument(
-        "--probe-unverified",
+        "--unverified-trial",
         action="store_true",
-        help="Mark the NP05J exploratory artifact as PROBE_UNVERIFIED and not for flashing",
+        help="Package a strictly isolated NP05J UNVERIFIED_TRIAL artifact (no release/update.json)",
+    )
+    parser.add_argument(
+        "--trial-system-memory-size",
+        default="0x300000000",
+        help="Trial-only PcdSystemMemorySize candidate in bytes (default: 0x300000000)",
     )
     args = parser.parse_args(argv)
 
@@ -121,42 +137,123 @@ def main(argv: list[str] | None = None) -> int:
     except FileNotFoundError:
         cfg = None
 
-    if args.probe_unverified:
+    if args.unverified_trial:
         if (args.soc, args.device) != ("sm8750", "nubia-np05j"):
-            parser.error("--probe-unverified is restricted to sm8750/nubia-np05j")
+            parser.error("--unverified-trial is restricted to sm8750/nubia-np05j")
+        if cfg is None:
+            parser.error("--unverified-trial requires the NP05J device profile")
+        profile_status = (cfg.get("firmware_extract") or {}).get("status") or {}
+        if profile_status.get("build_ready") is not False:
+            parser.error("--unverified-trial requires firmware_extract.status.build_ready=false")
         if args.generate_update_json:
-            parser.error("--probe-unverified cannot generate update.json")
+            parser.error("--unverified-trial cannot generate update.json")
+        try:
+            trial_system_memory_size = int(args.trial_system_memory_size, 0)
+        except ValueError:
+            parser.error("--trial-system-memory-size must be an integer byte count")
+        if (
+            trial_system_memory_size <= 0
+            or trial_system_memory_size > 0xFFFFFFFFFFFFFFFF
+            or trial_system_memory_size % 0x1000
+        ):
+            parser.error("--trial-system-memory-size must be a positive page-aligned UINT64")
 
     product_tag = args.product_tag.strip() or (cfg["product_tag"] if cfg else "TB522")
     img_filename = args.image_name.strip() or (cfg["bootimg"]["output_image_name"] if cfg else "uefi_tb522_nosb_v4.img")
+    if args.unverified_trial:
+        img_path = Path(img_filename)
+        if args.image_name.strip() and "UNVERIFIED_TRIAL" not in img_path.stem:
+            parser.error("--image-name for --unverified-trial must include UNVERIFIED_TRIAL")
+        if not args.image_name.strip():
+            img_filename = f"{img_path.stem}_UNVERIFIED_TRIAL{img_path.suffix}"
     include_gpt_tool = (
         args.include_gpt_tool
         if args.include_gpt_tool is not None
         else (bool(cfg["release"].get("include_gpt_tool", True)) if cfg else True)
     )
+    if args.unverified_trial:
+        include_gpt_tool = False
 
     out_root = Path(args.output_root)
     product_out = out_root / "target" / "product" / args.soc / args.device / args.variant
     images_dir = product_out / "images"
     interm_dir = product_out / "intermediates"
-    dist_dir = Path(args.dist_dir) if args.dist_dir else (out_root / "dist" / args.soc / args.device)
+    default_dist_dir = out_root / "dist" / args.soc / args.device
+    if args.unverified_trial:
+        default_dist_dir = default_dist_dir / "UNVERIFIED_TRIAL"
+    dist_dir = Path(args.dist_dir) if args.dist_dir else default_dist_dir
+    if args.unverified_trial:
+        if dist_dir.is_symlink():
+            parser.error("--unverified-trial refuses a symlink --dist-dir")
+        if (
+            dist_dir.name != "UNVERIFIED_TRIAL"
+            or dist_dir.resolve().parent != default_dist_dir.resolve().parent
+        ):
+            parser.error(
+                "--unverified-trial requires its isolated output-root/dist/<soc>/<device>/UNVERIFIED_TRIAL directory"
+            )
+        if args.meta_out and Path(args.meta_out).resolve() != (dist_dir / "BUILD_META.env").resolve():
+            parser.error("--meta-out for --unverified-trial must be inside the isolated trial dist directory")
 
     v4_img = images_dir / img_filename
     if not v4_img.is_file():
         raise SystemExit(f"ERROR: Missing built boot image: {v4_img}")
 
+    trial_build_meta = None
+    if args.unverified_trial:
+        trial_meta_path = product_out / "UNVERIFIED_TRIAL_BUILD.json"
+        if not trial_meta_path.is_file():
+            raise SystemExit(
+                f"ERROR: Missing NP05J trial build metadata: {trial_meta_path}; "
+                "build with scripts/build_np05j_firmware.sh --unverified-trial first"
+            )
+        try:
+            trial_build_meta = json.loads(trial_meta_path.read_text(encoding="utf-8"))
+            recorded_size = int(
+                trial_build_meta["trial_system_memory_size_candidate"],
+                0,
+            )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise SystemExit(f"ERROR: Invalid NP05J trial build metadata: {trial_meta_path}: {exc}")
+        if trial_build_meta.get("artifact_status") != "UNVERIFIED_TRIAL":
+            raise SystemExit(f"ERROR: Trial build metadata has an unexpected status: {trial_meta_path}")
+        if trial_build_meta.get("build_ready") is not False:
+            raise SystemExit(f"ERROR: Trial build metadata must preserve build_ready=false: {trial_meta_path}")
+        if trial_build_meta.get("strict_image_verification") != "SKIPPED":
+            raise SystemExit(f"ERROR: Trial metadata does not record skipped strict verification: {trial_meta_path}")
+        fd_candidate = trial_build_meta.get("trial_uefi_fd_candidate") or {}
+        if (
+            fd_candidate.get("base") != "0xE4C00000"
+            or fd_candidate.get("size") != "0x00400000"
+            or fd_candidate.get("end_exclusive") != "0xE5000000"
+            or fd_candidate.get("status") != "UNVERIFIED_TRIAL"
+        ):
+            raise SystemExit(f"ERROR: Trial metadata has an unexpected UEFI FD candidate: {trial_meta_path}")
+        if trial_build_meta.get("omitted_fdf_members") != [
+            "NP05J DSDT.aml",
+            "NP05J Linux firmware DTB",
+        ]:
+            raise SystemExit(f"ERROR: Trial metadata has an unexpected FDF omission list: {trial_meta_path}")
+        if recorded_size != trial_system_memory_size:
+            raise SystemExit(
+                "ERROR: --trial-system-memory-size does not match the candidate used by the build "
+                f"(metadata=0x{recorded_size:X}, argument=0x{trial_system_memory_size:X})"
+            )
+
     if dist_dir.exists():
         shutil.rmtree(dist_dir)
     dist_dir.mkdir(parents=True, exist_ok=True)
 
-    probe_suffix = "_PROBE_UNVERIFIED" if args.probe_unverified else ""
-    img_name = f"PABL-FB_{product_tag}_{args.build_date}{probe_suffix}.img"
-    interm_zip_name = f"PABL-FB_{product_tag}_{args.build_date}{probe_suffix}_intermediates.zip"
+    trial_suffix = "_UNVERIFIED_TRIAL" if args.unverified_trial else ""
+    img_name = f"PABL-FB_{product_tag}_{args.build_date}{trial_suffix}.img"
+    interm_zip_name = f"PABL-FB_{product_tag}_{args.build_date}{trial_suffix}_intermediates.zip"
     short_sha = args.short_sha.strip() or git_short_sha(ROOT)
 
     shutil.copy2(v4_img, dist_dir / img_name)
-    if args.probe_unverified:
-        (dist_dir / "PROBE_UNVERIFIED.txt").write_bytes(PROBE_UNVERIFIED_NOTICE.encode("utf-8"))
+    if args.unverified_trial:
+        (dist_dir / "UNVERIFIED_TRIAL.txt").write_bytes(
+            unverified_trial_notice(trial_system_memory_size)
+        )
 
     # Collect intermediates + build metadata into a single deterministic archive
     meta_obj = {
@@ -172,18 +269,49 @@ def main(argv: list[str] | None = None) -> int:
         "llvm_version": args.llvm_version,
         "gcc_version": args.gcc_version,
     }
-    if args.probe_unverified:
-        meta_obj["artifact_status"] = "PROBE_UNVERIFIED"
+    if args.unverified_trial:
+        meta_obj.update(
+            {
+                "artifact_status": "UNVERIFIED_TRIAL",
+                "build_ready": False,
+                "strict_image_verification": "SKIPPED",
+                "release_eligible": False,
+                "trial_system_memory_size_candidate": f"0x{trial_system_memory_size:X}",
+                "omitted_fdf_members": trial_build_meta.get("omitted_fdf_members", []),
+                "trial_uefi_fd_candidate": {
+                    "base": "0xE4C00000",
+                    "size": "0x00400000",
+                    "end_exclusive": "0xE5000000",
+                    "status": "UNVERIFIED_TRIAL",
+                },
+            }
+        )
     raw_interm_files: list[tuple[str, bytes]] = []
     if interm_dir.is_dir():
         for p in sorted(interm_dir.iterdir(), key=lambda x: x.name):
-            if p.is_file():
+            if p.is_file() and not (
+                args.unverified_trial
+                and p.name in {
+                    "verification_report.json",
+                    "build_meta.json",
+                    "UNVERIFIED_TRIAL.txt",
+                    "INTERMEDIATES_SHA256SUMS.txt",
+                }
+            ):
                 raw_interm_files.append((p.name, p.read_bytes()))
     raw_interm_files.append(
         ("build_meta.json", (json.dumps(meta_obj, indent=2) + "\n").encode("utf-8"))
     )
-    if args.probe_unverified:
-        raw_interm_files.append(("PROBE_UNVERIFIED.txt", PROBE_UNVERIFIED_NOTICE.encode("utf-8")))
+    if args.unverified_trial:
+        raw_interm_files.append(
+            (
+                "UNVERIFIED_TRIAL_BUILD.json",
+                (json.dumps(trial_build_meta, indent=2) + "\n").encode("utf-8"),
+            )
+        )
+        raw_interm_files.append(
+            ("UNVERIFIED_TRIAL.txt", unverified_trial_notice(trial_system_memory_size))
+        )
 
     interm_sums = [
         f"{hashlib.sha256(data).hexdigest()}  {name}"
@@ -196,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Optional Android OTA module ZIP
     mod_zip = Path(args.module_zip) if args.module_zip else (out_root / "target" / "common" / "pabl_ota_bridge.zip")
-    if mod_zip.is_file():
+    if mod_zip.is_file() and not args.unverified_trial:
         shutil.copy2(mod_zip, dist_dir / "pabl_ota_bridge.zip")
 
     # Optional GPT4 helper script
@@ -235,8 +363,8 @@ def main(argv: list[str] | None = None) -> int:
     sums_text = compute_sha256sums(dist_dir, exclude_names={"SHA256SUMS.txt", "BUILD_META.env"})
     (dist_dir / "SHA256SUMS.txt").write_bytes(sums_text.encode("utf-8"))
 
-    if args.meta_out:
-        meta_path = Path(args.meta_out)
+    if args.meta_out or args.unverified_trial:
+        meta_path = Path(args.meta_out) if args.meta_out else dist_dir / "BUILD_META.env"
         meta_path.parent.mkdir(parents=True, exist_ok=True)
         gen_update = "1" if (cfg and cfg["release"].get("generate_update_json", False)) else "0"
         env_items = [
@@ -253,14 +381,30 @@ def main(argv: list[str] | None = None) -> int:
             ("BUILD_DATE_UTC", args.build_timestamp),
             ("SHORT_SHA", short_sha),
         ]
-        if args.probe_unverified:
-            env_items.append(("BUILD_STATUS", "PROBE_UNVERIFIED"))
+        if args.unverified_trial:
+            env_items.extend(
+                [
+                    ("BUILD_STATUS", "UNVERIFIED_TRIAL"),
+                    ("BUILD_READY", "0"),
+                    ("STRICT_IMAGE_VERIFICATION", "SKIPPED"),
+                    ("RELEASE_ELIGIBLE", "0"),
+                    ("TRIAL_PCD_SYSTEM_MEMORY_SIZE", f"0x{trial_system_memory_size:X}"),
+                    ("TRIAL_UEFI_FD_BASE", "0xE4C00000"),
+                    ("TRIAL_UEFI_FD_SIZE", "0x00400000"),
+                    ("TRIAL_UEFI_FD_END_EXCLUSIVE", "0xE5000000"),
+                ]
+            )
         env_lines = [f"{k}={shlex.quote(v)}" for k, v in env_items]
         meta_path.write_bytes(("\n".join(env_lines) + "\n").encode("utf-8"))
 
-    print(f"Staged release artifacts in {dist_dir}:")
-    if args.probe_unverified:
-        print("WARNING: PROBE_UNVERIFIED artifacts are not established safe to boot or flash; DO NOT FLASH.")
+    if args.unverified_trial:
+        print(f"Staged UNVERIFIED_TRIAL artifacts in {dist_dir}:")
+        print(
+            "WARNING: UNVERIFIED_TRIAL is not established safe to boot or flash; "
+            "no release/update.json is permitted. Use temporary fastboot boot only if proceeding."
+        )
+    else:
+        print(f"Staged release artifacts in {dist_dir}:")
     for p in sorted(dist_dir.iterdir(), key=lambda x: x.name):
         if p.is_file():
             print(f"  - {p.name} ({p.stat().st_size} bytes)")

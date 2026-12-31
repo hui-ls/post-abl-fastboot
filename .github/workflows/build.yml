@@ -23,8 +23,8 @@ on:
         type: boolean
         required: false
         default: false
-      probe_unverified:
-        description: "Run the explicitly unverified NP05J-only probe build; requires devices=sm8750/nubia-np05j and create_draft_release=false"
+      unverified_trial:
+        description: "Run the NP05J-only UNVERIFIED_TRIAL build; requires devices=sm8750/nubia-np05j and create_draft_release=false"
         type: boolean
         required: false
         default: false
@@ -81,7 +81,7 @@ jobs:
           INPUT_DEVICES: ${{ inputs.devices }}
           INPUT_INCLUDE_ALL: ${{ inputs.include_all_devices }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_draft_release }}
-          INPUT_PROBE_UNVERIFIED: ${{ inputs.probe_unverified }}
+          INPUT_UNVERIFIED_TRIAL: ${{ inputs.unverified_trial }}
           HAS_SEED_TOKEN: ${{ secrets.FW_SEED_GH_TOKEN != '' }}
           SEED_REPO_VAR: ${{ vars.FW_SEED_REPO }}
           SEED_TAG_VAR: ${{ vars.FW_SEED_TAG }}
@@ -101,7 +101,7 @@ jobs:
           raw_devices = os.environ.get("INPUT_DEVICES", "").strip()
           include_all = os.environ.get("INPUT_INCLUDE_ALL", "false").lower() == "true"
           create_release = os.environ.get("INPUT_CREATE_RELEASE", "false").lower() == "true"
-          probe_unverified = os.environ.get("INPUT_PROBE_UNVERIFIED", "false").lower() == "true"
+          unverified_trial = os.environ.get("INPUT_UNVERIFIED_TRIAL", "false").lower() == "true"
           has_seed_token = os.environ.get("HAS_SEED_TOKEN", "false").lower() == "true"
           repo_owner = os.environ.get("REPO_OWNER", "WASDDestroy").strip()
           seed_repo = os.environ.get("SEED_REPO_VAR", "").strip() or f"{repo_owner}/post-abl-fastboot-seeds"
@@ -126,15 +126,15 @@ jobs:
           if not specs:
               raise SystemExit("ERROR: resolved target device matrix is empty")
 
-          if probe_unverified:
+          if unverified_trial:
               if not raw_devices or specs != ["sm8750/nubia-np05j"]:
                   raise SystemExit(
-                      "ERROR: probe_unverified requires an explicit devices selection of "
+                      "ERROR: unverified_trial requires an explicit devices selection of "
                       "only sm8750/nubia-np05j."
                   )
               if create_release:
                   raise SystemExit(
-                      "ERROR: probe_unverified cannot create a Draft Release or Git tag; "
+                      "ERROR: unverified_trial cannot create a Draft Release or Git tag; "
                       "set create_draft_release=false."
                   )
 
@@ -242,14 +242,14 @@ jobs:
           key: mu-aloha-submods-${{ env.MU_ALOHA_COMMIT }}-${{ hashFiles('scripts/init_mu_submodules.sh') }}
 
   build:
-    name: Build & Verify ${{ matrix.target.spec }}${{ inputs.probe_unverified && ' (PROBE_UNVERIFIED)' || '' }}
+    name: Build ${{ matrix.target.spec }}${{ inputs.unverified_trial && ' (UNVERIFIED_TRIAL)' || '' }}
     needs: [prepare]
     if: needs.prepare.outputs.has_targets == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       PYTHONNOUSERSITE: "1"
-      PROBE_UNVERIFIED: ${{ inputs.probe_unverified }}
+      UNVERIFIED_TRIAL: ${{ inputs.unverified_trial }}
     permissions:
       contents: read
     strategy:
@@ -383,16 +383,16 @@ jobs:
             --device "${{ matrix.target.spec }}" \
             --firmware "${SEED_PATH}"
 
-      - name: Clean build NP05J probe image (PROBE_UNVERIFIED)
-        if: inputs.probe_unverified == true
-        run: bash scripts/build_np05j_firmware.sh --probe-unverified
+      - name: Clean build NP05J UNVERIFIED_TRIAL image
+        if: inputs.unverified_trial == true
+        run: bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000
 
       - name: Strict NP05J preflight and build
-        if: matrix.target.spec == 'sm8750/nubia-np05j' && inputs.probe_unverified != true
+        if: matrix.target.spec == 'sm8750/nubia-np05j' && inputs.unverified_trial != true
         run: bash scripts/build_np05j_firmware.sh
 
       - name: Clean build ${{ matrix.target.spec }} image
-        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.probe_unverified != true
+        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.unverified_trial != true
         env:
           CLEAN_BUILD: "1"
           GENERATE_UPDATE_JSON: "0"
@@ -400,7 +400,7 @@ jobs:
         run: bash scripts/build.sh --target "${{ matrix.target.spec }}" --clean
 
       - name: Verify rebuilt image (${{ matrix.target.spec }})
-        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.probe_unverified != true
+        if: matrix.target.spec != 'sm8750/nubia-np05j' && inputs.unverified_trial != true
         run: python3 scripts/verify_rebuilt_images.py --device-spec "${{ matrix.target.spec }}"
 
       - name: Package build artifacts and compute SHA-256 checksums
@@ -416,19 +416,43 @@ jobs:
             --gcc-version "${GCC_VER}"
             --build-timestamp "${{ needs.prepare.outputs.build_timestamp }}"
             --short-sha "${SHORT_SHA}"
-            --meta-out "output/dist/${{ matrix.target.spec }}/BUILD_META.env"
           )
-          if [[ "${PROBE_UNVERIFIED}" == "true" ]]; then
-            PACKAGE_ARGS+=(--probe-unverified)
+          if [[ "${UNVERIFIED_TRIAL}" == "true" ]]; then
+            PACKAGE_ARGS+=(
+              --unverified-trial
+              --trial-system-memory-size 0x300000000
+              --image-name uefi_np05j_nosb_v4_UNVERIFIED_TRIAL.img
+              --dist-dir "output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL"
+              --meta-out "output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL/BUILD_META.env"
+            )
+          else
+            PACKAGE_ARGS+=(
+              --meta-out "output/dist/${{ matrix.target.spec }}/BUILD_META.env"
+            )
           fi
           python3 scripts/package_release.py "${PACKAGE_ARGS[@]}"
-          ls -lh "output/dist/${{ matrix.target.spec }}/"
-          cat "output/dist/${{ matrix.target.spec }}/SHA256SUMS.txt"
+          if [[ "${UNVERIFIED_TRIAL}" == "true" ]]; then
+            DIST_DIR="output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL"
+          else
+            DIST_DIR="output/dist/${{ matrix.target.spec }}"
+          fi
+          ls -lh "${DIST_DIR}/"
+          cat "${DIST_DIR}/SHA256SUMS.txt"
 
-      - name: Upload build artifacts
+      - name: Upload UNVERIFIED_TRIAL artifact
+        if: inputs.unverified_trial == true
         uses: actions/upload-artifact@v4
         with:
-          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}${{ inputs.probe_unverified && '-PROBE_UNVERIFIED' || '' }}
+          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}-UNVERIFIED_TRIAL
+          path: output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload build artifacts
+        if: inputs.unverified_trial != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}
           path: output/dist/${{ matrix.target.spec }}
           retention-days: 30
           if-no-files-found: error
@@ -439,7 +463,7 @@ jobs:
     if: >-
       always() &&
       needs.prepare.result == 'success' &&
-      inputs.probe_unverified != true &&
+      inputs.unverified_trial != true &&
       (
         needs.prepare.outputs.has_targets != 'true' ||
         needs.build.result == 'success'
@@ -555,7 +579,7 @@ jobs:
   draft-release:
     name: Tag & Publish Draft Release
     needs: [prepare, build, build-module]
-    if: inputs.create_draft_release == true && inputs.probe_unverified != true
+    if: inputs.create_draft_release == true && inputs.unverified_trial != true
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -930,7 +954,7 @@ jobs:
           echo "has_update_json=${HAS_UPDATE_JSON}" >> "${GITHUB_OUTPUT}"
 
       - name: Sync update.json to main
-        if: inputs.sync_update_json == true && steps.release.outputs.has_update_json == '1' && github.ref == 'refs/heads/main'
+        if: inputs.unverified_trial != true && inputs.sync_update_json == true && steps.release.outputs.has_update_json == '1' && github.ref == 'refs/heads/main'
         env:
           TAG: ${{ steps.tag.outputs.tag_name }}
         run: |

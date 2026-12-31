@@ -5,12 +5,17 @@
   # Device product identifier; replaces the shared Pakala default.
   gAndromedaPkgTokenSpaceGuid.PcdABLProduct|"np05j"
 
-  # DRAFT_UNVERIFIED / TODO: PcdSystemMemorySize is intentionally unset; the
-  # static XBL partitions do not establish total RAM or the ABL handoff map.
+  # UNVERIFIED_TRIAL only: this nominal 12 GiB candidate is enabled only by
+  # scripts/build_np05j_firmware.sh --unverified-trial. Linux live-DTB RAM
+  # intervals sum to 0x2CC0AF000 bytes; that does not establish installed DRAM
+  # size or the post-ABL handoff map. Outside trial, this file leaves the PCD
+  # unassigned; any upstream default is not NP05J evidence.
+!ifdef PABL_NP05J_UNVERIFIED_TRIAL
+  gArmTokenSpaceGuid.PcdSystemMemorySize|$(PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE)
+!endif
+
   # PcdMipiFrameBufferPixelBpp, device SMBIOS identity, OEM capability flags,
-  # watchdog policy, and safe-area settings also remain unassigned here.
-  # Package defaults, if any, are not NP05J evidence; do not copy per-device
-  # values from another profile.
+  # watchdog policy, and safe-area settings remain unassigned.
 
 [PcdsDynamicDefault.common]
   # Mirror the observed panel mode for GOP and Setup.

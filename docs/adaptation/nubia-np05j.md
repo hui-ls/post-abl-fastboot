@@ -9,7 +9,7 @@
 | 草案范围 | 本次处理 | 未关闭项 / 禁止推断 |
 | --- | --- | --- |
 | `config/devices/sm8750/nubia-np05j.json` | 保留 `bootshim`、`bootimg`、`oem_profile`、`firmware_extract`、`verify` 的设备档案结构；为缺证据项登记显式 gate。 | `0xE4C00000` / 4 MiB 仍只是 BootShim 候选；`PcdSystemMemorySize`、完整 PCD、`memory_map_checks`、OEM 能力均不补造。 |
-| `PcdsFixedAtBuild.dsc.inc` | 保留读回面板 XML 支持的 `2400x1504`。 | `PcdSystemMemorySize` 和其余未证实 PCD 保持未设置，并标为 `DRAFT_UNVERIFIED / TODO`。 |
+| `PcdsFixedAtBuild.dsc.inc` | 保留读回面板 XML 支持的 `2400x1504`；仅显式 `UNVERIFIED_TRIAL` 注入未验证的 `PcdSystemMemorySize` 候选。 | NP05J overlay 的严格/默认路径不赋值该 PCD；任何上游默认也不构成机型证据，试验候选不关闭 `DRAFT_UNVERIFIED / TODO` gate。 |
 | `PlatformMemoryMapLib.c` | 保留从 NP05J `xbl_config_b.img` 主 UEFI FDT 读取的静态 XBL 条目；其中 `Display_Reserved` `0xFC800000/0x02B00000` 确实出现在 NP05J 读回件中，并非以 TB522 数据代填。 | 静态 XBL 图不是 ABL 交接图；E4C 候选及任何可回收/可用范围仍需 ABL 交接证据。没有证据时不新增 `Kernel Log` 或 `memory_map_checks`。 |
 | DXE / APRIORI | 保留从 NP05J `_b` UEFI 整理出的候选清单及已配置的相对顺序；继续按策略省略 `GlinkDxe`、`QRKSDxe`。 | `verify.dxe_binary_patches`、补丁后 SHA-256 和 `.reloc` 审查均保持空/未完成；不复制 TB522 或其他 SM8750 机型的偏移。 |
 | Android DTB / 固件 Linux FDT / DSDT | 不新增二进制占位文件。 | Android FDT 选择、`bootimg.intermediate_dtb` 与哈希待证；`linux-np05j.dtb` 必须是独立固件 FDT 输入；DSDT 来源或是否可用 36 字节开源桩都待确认。三项均为 `DRAFT_UNVERIFIED / TODO`。 |
@@ -53,7 +53,7 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 - `DRAFT_UNVERIFIED / TODO`：`verify.dxe_binary_patches` 和 `firmware_extract.patched_dxe_sha256` 保持空值。当前 seed stamp 记录 `patched_dxe_count=0`；读回的原厂 DXE 本身不能证明 Post-ABL 补丁偏移、期望字节或打补丁后的哈希，`.reloc` 冲突也尚未审查。
 - `DRAFT_UNVERIFIED / TODO`：主 UEFI FDT 给出静态 XBL 布局，例如 `DXE_Heap` `[0xB90C0000,0xD65C0000)`、`RamConsole` `[0xE4A00000,0xE4C00000)`、原厂 `UEFI_FD` `[0xA7000000,0xA7400000)`。同一读回件还列出 `Display_Reserved` `[0xFC800000,0xFF300000)`；该数字与 TB522 相同，但来源是 NP05J 自己的静态 XBL FDT，不代表 ABL 交接时的动态可用图。配置中的候选 FD 窗口从 `0xE4C00000` 开始，恰好接在 `RamConsole` 之后，仍未被证明可用。Linux `/proc/iomem` 也不是该交接时刻的内存图。`verify.memory_map_checks` 继续未配置，且不推定 `"Kernel Log"` 区域。
 - `DRAFT_UNVERIFIED / TODO`：`DeviceTreeBlob/Linux/linux-np05j.dtb` 是严格构建的独立固件 FDT 输入：`Pakala.fdf` 引入 `PakalaPkg/Include/FDT.inc`，后者将 `linux-$(FDT)` 作为 freeform 加入 FV；平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
-- `DRAFT_UNVERIFIED / TODO`：`PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集，尤其没有 `PcdSystemMemorySize`；不以其他机型的内存容量、品牌或显示设置补齐。
+- `DRAFT_UNVERIFIED / TODO`：`PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集；NP05J overlay 的严格/默认路径不赋值 `PcdSystemMemorySize`，任何上游默认也不是机型证据。仅隔离试验会临时注入候选，不以其他机型数据补齐，也不视为证据。
 - `DRAFT_UNVERIFIED / TODO`：`ACPI/DSDT.aml` 没有 NP05J 专属来源，也未确认可采用 36 字节开源桩，当前不提供占位表。
 
 ### CmdDbDxe 协议安装更正与 UFSDxe 复位/EBS 回调对照
@@ -71,13 +71,133 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 以下七项继续保持 `DRAFT_UNVERIFIED / TODO`，整体仍为 NO-GO：ABL 交接内存图、`PcdSystemMemorySize`、运行态 `androidboot.dtb_idx=5` 与 vendor_boot FDT 条目的映射、独立 `DeviceTreeBlob/Linux/linux-np05j.dtb`、NP05J `ACPI/DSDT.aml` 来源或开源桩依据、NP05J `oem_profile`、BootImg OS version / OS patch level 元数据。本节不关闭或放宽任何 gate，`build_ready` 继续为 `false`。
 
-默认严格预检保持不变。未关闭的证据 gate 统一标为 `DRAFT_UNVERIFIED / TODO`。脚本参数 `--probe-unverified` 是单独的显式探针机制：它会跳过部分空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，以及 `FDT.inc` 中包含 Linux DTB 的整个 freeform；严格构建保留两者，且不生成替代 ACPI 表或 DTB。
+默认严格预检保持不变；`build_ready` 仍为 `false`。独立 `--unverified-trial` 仅为 NP05J 试错构建提供另一条显式路径：它不修改设备状态，不把缺失证据伪装成 `VERIFIED`；仅对该目标省略 DSDT 与 Linux 固件 DTB 两个 FDF 成员，要求其余实际构建输入在本地存在，并跳过完整严格镜像 verifier。trial preflight 将尚未建立的 DXE patch/hash、Android DTB identity 与 ABL memory-map 检查明确留作未验证，不合成证据。DSDT/DTB 不生成替代文件。
 
-只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。探针省略 DSDT 与 Linux FDT 不代表 ACPI 或 FDT 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺少这两项的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。
+试验模式只在构建期注入 `PcdSystemMemorySize` 候选，默认 `0x300000000`（12 GiB）；现有共享 `PcdSystemMemoryBase` 为 `0x80000000`。可用 `--system-memory-size` 临时调整，不写入设备 JSON。它是便于试错的名义容量，不是经 ABL 交接图确认的 NP05J DRAM 容量。Linux live-DTB 的 14 段 RAM 区间合计为 `0x2CC0AF000`，不等价于安装容量，也不证明启动时可用。FD 候选 `[0xE4C00000, 0xE5000000)`（4 MiB）不在静态 XBL `/soc/memorymap` 表内；不得把候选当成已验证安全内存。
+
+只读试验预检与试验构建命令：
+
+```bash
+bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000 --preflight-only
+bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000
+python3 scripts/package_release.py --device-spec sm8750/nubia-np05j --unverified-trial --trial-system-memory-size 0x300000000
+```
+
+预检命令不构建；第二条会启动干净构建，完成后只做镜像/FD 存在性与 FD 长度检查，不运行严格镜像验证。试验镜像与 FD 文件名、包目录、日志和 metadata 均含 `UNVERIFIED_TRIAL`；包目录为 `output/dist/sm8750/nubia-np05j/UNVERIFIED_TRIAL/`，打包器拒绝 `update.json`。GitHub Actions 只有显式选中该输入、仅选择 NP05J 且关闭 Draft Release 时才可运行；该 job 不会派发 OTA 模块、Draft Release 或 update sync。任何试验产物都不具备刷写资格；如经人工决定继续，限定为下文的临时 `fastboot boot` 检查。
+
+### UNVERIFIED_TRIAL：离线检索与临时启动
+
+已选取同一 `_b` 采集归档中的 `uefi_b.img`、`abl_b.img`、`live.dtb` 和 `iomem.txt` 到独立本地证据目录；不要将这些固件二进制加入仓库。若已整理好副本，只需将 `$EvidenceDir` 指向该目录并跳过复制步骤。下面的 `$SourceDump` 子路径是假设的解包布局；按本地归档实际位置调整即可，不需要重新抓取 dump。随后校验副本并离线搜索 ASCII/UTF-16 字符串、GUID 文本和已知候选地址：
+
+```powershell
+$SourceDump = 'C:\path\to\unpacked\np05j_dump'
+$EvidenceDir = 'C:\path\to\np05j-trial-evidence'
+New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
+# 若 $EvidenceDir 已包含这四个文件，可跳过以下 Copy-Item。
+Copy-Item -LiteralPath (Join-Path $SourceDump 'live.dtb') -Destination $EvidenceDir -Force
+Copy-Item -LiteralPath (Join-Path $SourceDump 'log\iomem.txt') -Destination $EvidenceDir -Force
+Copy-Item -LiteralPath (Join-Path $SourceDump 'part\uefi_b.img') -Destination $EvidenceDir -Force
+Copy-Item -LiteralPath (Join-Path $SourceDump 'part\abl_b.img') -Destination $EvidenceDir -Force
+Get-FileHash -Algorithm SHA256 -Path @(
+    "$EvidenceDir\live.dtb",
+    "$EvidenceDir\iomem.txt",
+    "$EvidenceDir\uefi_b.img",
+    "$EvidenceDir\abl_b.img"
+)
+$env:NP05J_EVIDENCE = $EvidenceDir
+@'
+import os, re, struct
+from pathlib import Path
+
+root = Path(os.environ["NP05J_EVIDENCE"])
+needles = (
+    "MemoryMap", "memory map", "MemLabel", "RamPartition", "RamConsole",
+    "System RAM", "handoff", "UEFI FD",
+)
+addresses = (0xA7000000, 0xE4A00000, 0xE4C00000, 0xE5000000)
+guid_re = re.compile(rb"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+def dump_elf_load_segments(data, name):
+    if data[:4] != b"\x7fELF" or data[5] != 1:
+        print(f"{name}: not a little-endian ELF")
+        return
+    elf_class = data[4]
+    if elf_class == 2:
+        header = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
+        phoff, phentsize, phnum = header[4], header[8], header[9]
+        ph_format, minimum_size = "<IIQQQQQQ", 56
+    elif elf_class == 1:
+        header = struct.unpack_from("<HHIIIIIHHHHHH", data, 16)
+        phoff, phentsize, phnum = header[4], header[8], header[9]
+        ph_format, minimum_size = "<IIIIIIII", 32
+    else:
+        print(f"{name}: unsupported ELF class {elf_class}")
+        return
+    if phentsize < minimum_size or phoff + phentsize * phnum > len(data):
+        print(f"{name}: invalid program-header table bounds")
+        return
+    print(f"{name}: ELF{32 if elf_class == 1 else 64} program headers")
+    for index in range(phnum):
+        off = phoff + index * phentsize
+        fields = struct.unpack_from(ph_format, data, off)
+        if elf_class == 2:
+            p_type, flags, file_off, vaddr, paddr, filesz, memsz, align = fields
+        else:
+            p_type, file_off, vaddr, paddr, filesz, memsz, flags, align = fields
+        print(
+            f"  ph[{index}] type=0x{p_type:x} flags=0x{flags:x} "
+            f"file=0x{file_off:x}+0x{filesz:x} vaddr=0x{vaddr:x} "
+            f"paddr=0x{paddr:x} memsz=0x{memsz:x} align=0x{align:x}"
+        )
+
+for name in ("uefi_b.img", "abl_b.img"):
+    data = (root / name).read_bytes()
+    print(f"\n== {name}: {len(data)} bytes ==")
+    dump_elf_load_segments(data, name)
+    for word in needles:
+        for encoding in ("ascii", "utf-16le"):
+            pattern = word.encode(encoding)
+            start = 0
+            while (offset := data.find(pattern, start)) >= 0:
+                print(f"string {word!r} ({encoding}) @ 0x{offset:x}")
+                start = offset + 1
+    for width, fmt in ((4, "<I"), (8, "<Q")):
+        for address in addresses:
+            pattern = struct.pack(fmt, address)
+            start = 0
+            while (offset := data.find(pattern, start)) >= 0:
+                print(f"raw {width * 8}-bit 0x{address:x} @ 0x{offset:x}")
+                start = offset + 1
+    for match in guid_re.finditer(data):
+        print(f"GUID text {match.group().decode('ascii')} @ 0x{match.start():x}")
+'@ | python -
+```
+
+本次留存副本 SHA-256：`uefi_b.img` `44b3d5d81040ed5f48ab80abb185d53d4f1cd80f12241089fef45b18d65b307c`；`abl_b.img` `78623b690b6b31ed9dcda161acb7d815efde9a95db32cb60f4929f4e006fbe73`；`live.dtb` `69edf3859bebadae0fff86b057cc8634a75c9b1f97c5b41bdbbc50c4486c9c4b`；`iomem.txt` `27f8fef4b2a24acd675de20f98a04a89bcf440163ac34e899b556444d9d88aea`。
+
+这些只是二进制中的字节/字符串命中位置，不是内存描述符解析结果，也不证明某个区间在 ABL handoff 时可用。保留输出偏移与文件 SHA-256；不要把 XBL 静态表或候选地址当作运行时结论。
+
+只在人工确认目标确为 NP05J、当前槽位是 `_b`、Bootloader 已解锁且工具识别稳定后，才考虑下列临时检查。先从隔离包读取 `UNVERIFIED_TRIAL.txt`，确认其中只有一个带标记的镜像，并计算、保存该镜像的 SHA-256；`fastboot boot` 不应写入分区：
+
+```powershell
+$TrialDist = 'output/dist/sm8750/nubia-np05j/UNVERIFIED_TRIAL'
+Get-Content -LiteralPath (Join-Path $TrialDist 'UNVERIFIED_TRIAL.txt')
+$Images = @(Get-ChildItem -LiteralPath $TrialDist -Filter 'PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img' -File)
+if ($Images.Count -ne 1) { throw "Expected exactly one marked trial image in $TrialDist" }
+$Image = $Images[0].FullName
+Get-FileHash $Image -Algorithm SHA256
+fastboot devices
+fastboot getvar product
+fastboot getvar current-slot
+fastboot getvar unlocked
+fastboot boot $Image
+```
+
+若设备仍在 Fastboot，尝试 `fastboot reboot` 返回原有活动槽位；若屏幕停滞，等待约一分钟后长按电源键强制重启，再确认原厂系统和 `_b` 槽可启动。若 `fastboot boot` 不受支持、返回错误或设备身份/槽位无法确认，停止，不要改用分区写入。整个试验流程不提供 `fastboot flash` 命令。
 
 ## 刷前 / 9008 回退核对单
 
-来源一致性门禁已解除：设备所有者确认 `D:\3pro\beifen\weihuisuo\np05j-b-backup\` 是 NP05J 同设备、同次读回的完整 `_b` 基线。该结论只解除备份来源不一致这一项；整机状态仍为 NO-GO，`build_ready` 仍为 `false`，不代表内存图、PCD、DXE、FDT 或 DSDT 已验证，也不是构建、临时引导或刷写授权。
+来源一致性门禁已解除：设备所有者确认 `D:\3pro\beifen\weihuisuo\np05j-b-backup\` 是 NP05J 同设备、同次读回的完整 `_b` 基线。该结论只解除备份来源不一致这一项；整机状态仍为 NO-GO，`build_ready` 仍为 `false`，不代表内存图、PCD、DXE、FDT 或 DSDT 已验证，也不授权常规构建或刷写。隔离试验与临时引导检查仍须遵守上文 `UNVERIFIED_TRIAL` 边界。
 
 该目录包含以下 15 个分区读回文件，以及 `rawprogram0.xml` 至 `rawprogram5.xml` 六个映射文件。15/15 文件均非空，字节数与同目录 rawprogram XML 对应条目的 `num_partition_sectors × SECTOR_SIZE_IN_BYTES` 一致；头部与结构检查未发现明显损坏。
 
@@ -118,7 +238,7 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 - [ ] 上表八项均完成逐文件读回、长度和 SHA-256 核对；两份副本可独立读取，且所有文件能对应到同一 `_b` 基线。
 - [ ] 9008 恢复所需的授权 programmer、机型匹配的分区映射/LUN 与恢复介质已离线核对；不得用其他机型或不同基线的 programmer/分区表替代。
 - [ ] `PcdSystemMemorySize`、ABL 交接内存图、Android/Linux FDT、DSDT 来源、DXE 补丁偏移及 `.reloc` 等 gate 均已有可追溯证据和复核记录；当前尚未满足。
-- [ ] 当前设备档案仍为 `build_ready: false`；在证据审阅完成前，不构建、不临时引导、不刷写、不回锁 Bootloader。
+- [ ] 当前设备档案仍为 `build_ready: false`；该状态不因试验构建而改变。证据门禁未关闭前，不做常规构建、分区写入或回锁；只有经过单独人工决定，才可按上文 `UNVERIFIED_TRIAL` 条件考虑一次性 `fastboot boot` 检查。
 
 ### 9008 回退准备与复核
 

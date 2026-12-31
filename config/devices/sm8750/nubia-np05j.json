@@ -7,7 +7,7 @@
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",
   "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
-  "_note": "DRAFT_UNVERIFIED / TODO：仅供草案审阅；E4C 地址是候选值，不是 ABL 交接可用内存的证明。未关闭 status.gates 且未完成完整 _b 回读备份核验前，不得构建、临时引导或刷写。",
+  "_note": "DRAFT_UNVERIFIED / TODO：build_ready=false 与严格门禁保持不变；UNVERIFIED_TRIAL 仅为隔离试错，不代表安全或 VERIFIED。E4C 仍是候选值，不是 ABL 交接可用内存证明；不得发布或刷写试验产物。",
   "bootshim": {
     "uefi_base": "0xE4C00000",
     "uefi_size": "0x00400000"

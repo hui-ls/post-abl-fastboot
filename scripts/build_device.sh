@@ -113,6 +113,13 @@ for tool in clang lld-link llvm-objcopy; do
     fi
 done
 echo "=== PABL-FB Build: ${BUILD_SOC}/${TARGET_DEVICE} (${CFG_PACKAGE}, ${BUILD_VARIANT}) ==="
+if [ "${PABL_NP05J_UNVERIFIED_TRIAL:-0}" = "1" ]; then
+    if [ "${BUILD_SOC}/${TARGET_DEVICE}" != "sm8750/nubia-np05j" ]; then
+        echo "ERROR: UNVERIFIED_TRIAL is restricted to sm8750/nubia-np05j." >&2
+        exit 1
+    fi
+    echo "UNVERIFIED_TRIAL: PcdSystemMemorySize candidate=${PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE:-unset}; DSDT/Linux DTB FDF members omitted; strict image verifier skipped."
+fi
 echo "Using LLVM toolchain: $("${CLANG_BIN%/}/clang" --version | head -n 1)"
 echo "Using Python venv: $(which python3) ($(python3 --version))"
 

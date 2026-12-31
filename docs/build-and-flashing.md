@@ -96,14 +96,16 @@ bash scripts/build.sh --target all --clean --quiet
 # 仅构建 Android OTA Bridge 模块：
 bash scripts/build.sh --target ota_module
 
-# NP05J 实验固件专用入口：只构建/离线校验镜像与 FD，不构建模块或触发 GitHub 发布
+# NP05J 专用入口：严格模式默认不放宽证据门禁
 bash scripts/build_np05j_firmware.sh
-# NP05J 只读严格预检（当前会报告未解决门禁；不派发构建）
+# NP05J 只读严格预检；不会派发构建
 bash scripts/build_np05j_firmware.sh --preflight-only
-# NP05J 只读探针预检（仅标记/跳过已记录的未验证门禁；不派发构建）
-bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only
-# 显式探针仅省略 NP05J DSDT.aml 与 Linux DTB 的 FDF 输入，不生成替代文件；产物不得启动或刷写
-bash scripts/build_np05j_firmware.sh --probe-unverified
+# 仅 NP05J 的隔离未验证试验预检；PCD 候选只在此模式生效，不派发构建
+bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000 --preflight-only
+# 试验构建仅省略 NP05J DSDT.aml 与 Linux 固件 DTB 的 FDF 成员；不运行严格镜像 verifier
+bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000
+# 单独整理带 UNVERIFIED_TRIAL 标记的包；不生成 update.json 或 Release
+python3 scripts/package_release.py --device-spec sm8750/nubia-np05j --unverified-trial --trial-system-memory-size 0x300000000
 
 # 日常增量开发编译可使用（切换同包下的不同设备时会自动清理 Build/<Pkg> 缓存）：
 bash scripts/build.sh --target sm8750/lenovo-tb522 --incremental
@@ -151,7 +153,7 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 `ota_module` 目标由 `scripts/build.sh` 独立派发至 `android_ota/build_module.sh` 执行全量编译、主机单元测试并同步产物至 `output/target/common/pabl_ota_bridge.zip`。
 
-`scripts/build_np05j_firmware.sh` 是仅面向 `sm8750/nubia-np05j` 的本地实验入口：默认所有预检严格；`--probe-unverified` 只将未建立的 DXE 补丁/哈希、Android DTB 哈希、内存图声明，以及未验证或缺失的 DSDT、PCD、Linux 固件 FDT 和 `PlatformMemoryMapLib` 文件标为 `PROBE_UNVERIFIED` 并跳过对应预检门禁，不合成文件、哈希或内存地址。仅在显式 NP05J 探针中，Stuart 会传入专用 FDF 宏，使 `ACPI.inc` 省略缺失的 NP05J `DSDT.aml` RAW 成员，并使 `FDT.inc` 省略包含 Linux DTB 的整个 freeform；普通/严格构建仍保留两项，且不会生成替代 ACPI 表或 DTB。即使探针成功，缺少 DSDT 与 Linux FDT 的产物仍是不完整且未经启动验证的实验输出，禁止刷写。当前 PCD 与 `PlatformMemoryMapLib` 文件只是草稿：PCD 仅设置读回支持的 2400x1504 显示几何；XBL 静态 `/soc/memorymap` 不等于 ABL 动态交接图，E4C 仍是未证明安全的候选范围。`PlatformConfigurationMapLib` 仍为必需项。`bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only` 可在已具备 WSL2 Ubuntu 22.04 与隔离 Python venv 的环境中执行只读门禁检查，并在预检后退出、不派发 `build.sh`；它不解析/构建 EDK2，也不能证明镜像可构建或可安全启动。若不带 `--preflight-only`，探针预检通过仍会派发干净固件构建。其他缺失文件仍可能是 DSC/FDF 实际构建输入，DXE 行为也尚未完成 Post-ABL 审查。该入口不包含 `ota_module`、`sync_update_json`、Draft Release 或推送操作。
+`scripts/build_np05j_firmware.sh` 默认保留 NP05J 严格预检和完整 `verify_rebuilt_images.py` 校验。单独显式传入 `--unverified-trial` 才进入隔离试验流程：只对 `sm8750/nubia-np05j` 设置 FDF omission 宏以省略 DSDT 与 Linux 固件 DTB 两个成员；其他设备与普通构建不受影响。该模式把 `PcdSystemMemorySize` 候选作为构建期临时宏注入，不改变设备 JSON 或 `build_ready=false`，并跳过严格镜像 verifier；因此生成结果只标记为 `UNVERIFIED_TRIAL`，不是 `VERIFIED`。镜像、FD、包名、日志和元数据均带试验标记；打包目录固定隔离在 `output/dist/sm8750/nubia-np05j/UNVERIFIED_TRIAL/`，该选项拒绝 `update.json`，工作流也跳过 OTA 模块、Draft Release 与 update sync。`0xE4C00000 + 0x00400000` 即 `[0xE4C00000, 0xE5000000)` 仍只是候选 FD 窗口，不是 ABL 交接可用内存的证明；试验包不包含刷写命令，NP05J 的下一步仅可按适配记录中的临时 `fastboot boot` 检查流程进行。严格预检保持独立，`build_ready` 仍为 `false`。
 
 ## 3. 刷入与测试
 
@@ -223,7 +225,7 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 多设备自动构建、校验、模块打包与 Draft Release 由 [.github/workflows/build.yml](../.github/workflows/build.yml) 定义。触发输入参数、工具链与上游版本锁定、缓存策略以及产物汇总逻辑均以该 YAML 为准：
 
 - `prepare` 默认只选择 `release.generate_update_json=true` 的机型；显式填写 `devices` 时按所选机型解析，留空且启用 `include_all_devices` 时才包含全部验证档案。固件目标必须声明 `firmware_extract` 或具有可用的设备 `Binaries/`，否则 `prepare` 会拒绝把不完整目标加入矩阵。存在固件目标时，设备矩阵成功后才构建 `build-module`；若无固件目标，设备 job 会跳过而 `build-module` 仍可独立产出 Android OTA Bridge 模块。该 ZIP 不是设备固件镜像，不能替代设备构建产物。
-- `probe_unverified` 是默认关闭的实验输入；仅显式开启且 `devices` 精确选择 `sm8750/nubia-np05j`、`create_draft_release=false` 时有效。它改走 `scripts/build_np05j_firmware.sh --probe-unverified`，跳过该入口明确列出的未验证门禁，不构建 OTA 模块、不创建 tag/Release；默认关闭时 NP05J 改走同一入口的严格模式，其他设备仍使用原严格构建路径。探针产物会在镜像文件名、Actions artifact 名、`PROBE_UNVERIFIED.txt` 与中间件 `build_meta.json` 中标记，并明确注明不得刷写；标记不代表启动安全或可刷写。
+- `unverified_trial` 默认关闭；仅显式开启且 `devices` 精确选择 `sm8750/nubia-np05j`、`create_draft_release=false` 时有效。它改走 `scripts/build_np05j_firmware.sh --unverified-trial`，仅省略 NP05J DSDT 与 Linux 固件 DTB FDF 成员，并跳过严格镜像 verifier；不构建 OTA 模块、不创建 tag/Release，且 `package_release.py` 拒绝生成 `update.json`。产物仅上传为独立 `UNVERIFIED_TRIAL` Actions artifact，严格模式与其他设备路径不变。标记明确说明 `build_ready=false`、候选内存值和跳过的校验；它不是 `VERIFIED` 或发布包，也不表示启动安全。
 - 对需要私有固件种子的目标，未配置 `FW_SEED_GH_TOKEN` 时，显式选择机型或启用 Draft Release 会在 `prepare` 阶段失败；仅在 `devices` 留空且 `create_draft_release=false` 时才跳过缺少种子的目标。若因此矩阵为空，工作流只构建 OTA 模块，不会生成设备固件或 Draft Release。
 - `mu_aloha_platforms` 与关键子模块缓存：`prepare` 在 `has_targets=true` 时通过 `actions/cache/restore@v4`（`lookup-only: true`）检查键为 `mu-aloha-submods-<MU_ALOHA_COMMIT>-<hash(scripts/init_mu_submodules.sh)>` 的只读开源缓存；仅在未命中时运行 `scripts/init_mu_submodules.sh` 对 9 个顶层子模块与 6 个 `MU_BASECORE` 一级子模块执行非递归 `--depth 1` 浅克隆并提前 `save`（不含 `stuart_update` 的 `CryptoPkg/Binaries`、`Build/`、`src_overlay/` 及私有固件种子），各并行 `build` 矩阵 job 仅执行 `actions/cache/restore@v4` 复原该干净树并直接跳过 `stuart --setup`。
 - 闭源固件种子拉取：已移除仓库内闭源 `Binaries/` 追踪并声明 `firmware_extract` 的机型，会在 `build` 矩阵中通过 Actions Secret `FW_SEED_GH_TOKEN`（仅对私有种子仓库具备 `Contents: Read-only` 权限的 Fine-grained PAT）从私有种子仓库 Release（可通过 Repository Variables `FW_SEED_REPO` 与 `FW_SEED_TAG` 覆盖，默认 `<owner>/post-abl-fastboot-seeds` 与 `seeds-v1`；可选通过 `FW_SEED_PASSPHRASE` 解密 `.enc` 种子包）下载通过 `scripts/extract_dxe.py --export-seed` 导出的最小未打补丁种子归档（`seed_asset`）；NP05J 当前要求 `sm8750-nubia-np05j.tar.xz`，若资产为 `.enc` 则还需 `FW_SEED_PASSPHRASE`。种子只在临时目录完成 SHA-256 强校验与补丁提取后立即销毁，不写入 `actions/cache`；未配置 `FW_SEED_GH_TOKEN` 的外部 Fork 在 `create_draft_release=false` 且未显式指定 `devices` 时会自动跳过需种子的固件矩阵并继续构建 `build-module` 等纯开源组件。

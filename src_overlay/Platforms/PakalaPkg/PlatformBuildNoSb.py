@@ -173,23 +173,42 @@ class PlatformBuilder(UefiBuilder, BuildSettingsManager):
         target_device = self.env.GetValue("TARGET_DEVICE")
         self.env.SetValue("BLD_*_TARGET_DEVICE", target_device, "Default")
         self.env.SetValue("BLD_*_FDT", self.GetDTBName(), "Default")
-        if (
-            target_device == "nubia-np05j"
-            and os.environ.get("PABL_PROBE_OMIT_NP05J_DSDT") == "1"
-        ):
+        trial_requested = os.environ.get("PABL_NP05J_UNVERIFIED_TRIAL", "0")
+        if trial_requested not in ("0", "1"):
+            raise ValueError("PABL_NP05J_UNVERIFIED_TRIAL must be 0 or 1")
+        if trial_requested == "1" and target_device != "nubia-np05j":
+            raise ValueError("UNVERIFIED_TRIAL is restricted to TARGET_DEVICE=nubia-np05j")
+        if trial_requested == "1":
+            memory_size_raw = os.environ.get("PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE", "")
+            try:
+                memory_size = int(memory_size_raw, 0)
+            except ValueError as exc:
+                raise ValueError(
+                    "PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE must be a positive page-aligned integer"
+                ) from exc
+            if memory_size <= 0 or memory_size > 0xFFFFFFFFFFFFFFFF or memory_size % 0x1000:
+                raise ValueError(
+                    "PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE must be a positive page-aligned UINT64"
+                )
             self.env.SetValue(
-                "BLD_*_PABL_PROBE_OMIT_NP05J_DSDT",
+                "BLD_*_PABL_NP05J_UNVERIFIED_TRIAL",
                 "TRUE",
-                "Explicit NP05J PROBE_UNVERIFIED FDF omission",
+                "Explicit NP05J UNVERIFIED_TRIAL PCD override",
             )
-        if (
-            target_device == "nubia-np05j"
-            and os.environ.get("PABL_PROBE_OMIT_NP05J_LINUX_DTB") == "1"
-        ):
             self.env.SetValue(
-                "BLD_*_PABL_PROBE_OMIT_NP05J_LINUX_DTB",
+                "BLD_*_PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE",
+                f"0x{memory_size:X}",
+                "UNVERIFIED_TRIAL candidate only; not validated NP05J RAM size",
+            )
+            self.env.SetValue(
+                "BLD_*_PABL_UNVERIFIED_TRIAL_OMIT_NP05J_DSDT",
                 "TRUE",
-                "Explicit NP05J PROBE_UNVERIFIED FDF omission",
+                "Explicit NP05J UNVERIFIED_TRIAL FDF omission",
+            )
+            self.env.SetValue(
+                "BLD_*_PABL_UNVERIFIED_TRIAL_OMIT_NP05J_LINUX_DTB",
+                "TRUE",
+                "Explicit NP05J UNVERIFIED_TRIAL FDF omission",
             )
         return 0
 
