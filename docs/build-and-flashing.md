@@ -235,7 +235,7 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 
 ### NP05J `UNVERIFIED_TRIAL` 手动 dispatch 与验收
 
-以下只用于显式隔离的 NP05J trial，不是普通构建或发布流程。本机不需要 YAML 解析器：以 GitHub Actions 页面实际显示的 workflow dispatch 表单、run 的 ref/SHA 和 job 结论为准。触发前先确认远端存在已审核的 `np05j-exp-e4c-trial` ref，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`；当前 `origin/main` 的 workflow 没有该输入，不能改用 `main`、普通构建或删掉该输入绕过门禁。本轮文档维护不推送分支、不触发 workflow。
+以下只用于显式隔离的 NP05J trial，不是普通构建或发布流程。当前诊断只运行到 PrePi；打包器拒绝缺少停机标记的 FD 或内嵌 FD 不一致的镜像。该构建路径不会进入 DXE、PABL Fastboot 或 Android，仍未获准上机。本机不需要 YAML 解析器：以 GitHub Actions 页面实际显示的 workflow dispatch 表单、run 的 ref/SHA 和 job 结论为准。触发前先确认远端存在已审核的 `np05j-exp-e4c-trial` ref，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`；当前 `origin/main` 的 workflow 没有该输入，不能改用 `main`、普通构建或删掉该输入绕过门禁。本轮文档维护不推送分支、不触发 workflow。
 
 触发前逐项确认：
 

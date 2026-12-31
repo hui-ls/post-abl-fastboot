@@ -29,3 +29,8 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdSetupConOutRow|79
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutColumn|300
   gEfiMdeModulePkgTokenSpaceGuid.PcdConOutRow|79
+
+!ifdef PABL_NP05J_UNVERIFIED_TRIAL
+[BuildOptions.common]
+  *_*_*_CC_FLAGS = -DPABL_NP05J_PREPI_ONLY
+!endif

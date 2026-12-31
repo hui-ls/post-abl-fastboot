@@ -8,6 +8,7 @@
 
 #include <PiPei.h>
 
+#include <Library/BaseLib.h>
 #include <Library/CacheMaintenanceLib.h>
 #include <Library/DebugAgentLib.h>
 #include <Library/PrePiLib.h>
@@ -196,6 +197,22 @@ PrePiMain (
     DEBUG ((EFI_D_INFO, "PrePi: enter MemoryPeim (base=0x%lx size=0x%lx)\n", (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize));
   }
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
+#ifdef PABL_NP05J_PREPI_ONLY
+  // Halt before PlatformPeim and DXE: no storage drivers or LinuxLoader may run.
+  CharCount = AsciiSPrint (
+                Buffer, sizeof (Buffer),
+                "NP05J UNVERIFIED_TRIAL: MemoryPeim=%r; halted before DXE\r\n",
+                Status
+                );
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  SerialPortWriteCritical ((UINT8 *)Buffer, CharCount);
+#else
+  SerialPortWrite ((UINT8 *)Buffer, CharCount);
+#endif
+  for (;;) {
+    CpuDeadLoop ();
+  }
+#endif
   ASSERT_EFI_ERROR (Status);
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: MemoryPeim OK\n"));

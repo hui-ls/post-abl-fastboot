@@ -75,6 +75,10 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 试验模式只在构建期注入 `PcdSystemMemorySize` 候选，默认 `0x300000000`（12 GiB）；现有共享 `PcdSystemMemoryBase` 为 `0x80000000`。可用 `--system-memory-size` 临时调整，不写入设备 JSON。它是便于试错的名义容量，不是经 ABL 交接图确认的 NP05J DRAM 容量。Linux live-DTB 的 14 段 RAM 区间合计为 `0x2CC0AF000`，不等价于安装容量，也不证明启动时可用。FD 候选 `[0xE4C00000, 0xE5000000)`（4 MiB）不在静态 XBL `/soc/memorymap` 表内；不得把候选当成已验证安全内存。
 
+trial 只运行到 PrePi 中的 `MemoryPeim` 返回；预期标记为 `NP05J UNVERIFIED_TRIAL: MemoryPeim=Success; halted before DXE`。固件在 `PlatformPeim` 和 DXE 调度之前停住，因此不会进入存储驱动或 LinuxLoader 的 GPT、`misc`、`logfs` 写入路径，也不会启动 PABL Fastboot 或 Android。该限制适用于 trial 固件本身；原厂 ABL 行为仍需单独核验。
+
+trial 的 DXE Heap 仅使用 `[0xB90C0000, 0xC3C00000)`。原堆尾 `[0xC3C00000, 0xD65C0000)` 保留且不映射，覆盖 `/proc/iomem` 的 `[0xC3C00000, 0xD4C00000)` 保留区及 live-DTB 的 `hwfence-shmem` `[0xD4E23000, 0xD5100000)`（`no-map`）。`RamConsole` `[0xE4A00000, 0xE4C00000)` 同样保留且不映射。该裁剪只排除已知冲突；剩余堆和 E4C 仍需要 ABL 交接证据，当前不上机。
+
 只读试验预检与试验构建命令：
 
 ```bash
@@ -177,23 +181,7 @@ for name in ("uefi_b.img", "abl_b.img"):
 
 这些只是二进制中的字节/字符串命中位置，不是内存描述符解析结果，也不证明某个区间在 ABL handoff 时可用。保留输出偏移与文件 SHA-256；不要把 XBL 静态表或候选地址当作运行时结论。
 
-只在人工确认目标确为 NP05J、当前槽位是 `_b`、Bootloader 已解锁且工具识别稳定后，才考虑下列临时检查。先从隔离包读取 `UNVERIFIED_TRIAL.txt`，确认其中只有一个带标记的镜像，并计算、保存该镜像的 SHA-256；`fastboot boot` 不应写入分区：
-
-```powershell
-$TrialDist = 'output/dist/sm8750/nubia-np05j/UNVERIFIED_TRIAL'
-Get-Content -LiteralPath (Join-Path $TrialDist 'UNVERIFIED_TRIAL.txt')
-$Images = @(Get-ChildItem -LiteralPath $TrialDist -Filter 'PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img' -File)
-if ($Images.Count -ne 1) { throw "Expected exactly one marked trial image in $TrialDist" }
-$Image = $Images[0].FullName
-Get-FileHash $Image -Algorithm SHA256
-fastboot devices
-fastboot getvar product
-fastboot getvar current-slot
-fastboot getvar unlocked
-fastboot boot $Image
-```
-
-若设备仍在 Fastboot，尝试 `fastboot reboot` 返回原有活动槽位；若屏幕停滞，等待约一分钟后长按电源键强制重启，再确认原厂系统和 `_b` 槽可启动。若 `fastboot boot` 不受支持、返回错误或设备身份/槽位无法确认，停止，不要改用分区写入。整个试验流程不提供 `fastboot flash` 命令。
+当前仅验收构建产物。以后若单独批准试跑，仅考虑原厂 bootloader Fastboot 的临时 `fastboot boot`；先核对设备、原厂模式、解锁状态和 `_b` 槽，并将启动文件绑定到已审核的 commit 和镜像 SHA-256。旧 trial 镜像不具备 PrePi 停止限制，不得复用。试跑预期停在上述 PrePi 标记；无法看到标记时不得判为通过，也不应期待设备自动重启或出现新的 Fastboot USB 接口。
 
 ## CI、试跑与恢复通道
 
@@ -286,7 +274,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Trial archive metadata check failed' }
 
 | 档位 / 镜像类型 | 适用前提与核验 | 通过标准 | 卡死 / 掉线时立即动作 |
 | --- | --- | --- | --- |
-| 内存试跑：带 `UNVERIFIED_TRIAL` 标记的 boot image | 只用前文的 `fastboot boot`；先核对 `PQ84P01 / SM8750`、当前 `_b` 槽、bootloader 解锁状态、镜像名与 SHA-256。它是一次性内存启动，不把镜像写入分区。 | 只记录实际到达的启动阶段、日志与现象；试跑后能回到原厂 `_b` 并再次确认槽位。未达到预期也只能记为失败/不确定，不能据此推断 E4C 安全。 | 命令报错、身份/槽位不明或 USB 掉线时，不转去任何写入通道；设备冻结时等待约一分钟后长按电源键。重新连接后先确认原厂 `_b`；若不能恢复，停止实验并转授权维修流程。 |
+| 内存试跑：带 `UNVERIFIED_TRIAL` 标记的 PrePi 诊断镜像 | 当前不上机。另行批准后只考虑原厂 bootloader Fastboot 的 `fastboot boot`；先核对 `PQ84P01 / SM8750`、当前 `_b` 槽、解锁状态和镜像 SHA-256，并确认硬件复位方式。 | 记录 `MemoryPeim` 状态和停机标记；恢复后确认原厂 `_b`。未观察到成功标记记为失败或不确定；看到标记也不能据此认定 E4C 安全。 | 主机报错、身份/槽位不明或未见预期标记时停止，不转去写入通道。采用事先确认的硬件复位方式返回原厂，重新核对 `_b`；若不能恢复，停止实验并转授权维修流程。 |
 | `fastbootd`：明确由用户空间托管的动态 / 逻辑分区镜像 | 仅当设备文档和分区元数据确认目标是该逻辑/动态分区时考虑；只读确认 `fastboot getvar is-userspace` 返回 `yes`，并核对分区类型/容量、当前槽及镜像版本。与本次 `_b` 基线有关的槽位必须一致；不因 bootloader Fastboot 能识别设备就假定它能管理该分区。此试验不进行写入。 | 只有模式、分区映射、槽位、镜像和同基线备份全部吻合，才算通过“准入核验”；这不等于写入通过。若变量不支持、分区不明或目标不是用户空间托管分区，结论为 NO-GO。 | 任一核验项不一致或操作中掉线，停止后续操作，不试 `_a`、不切槽、不用另一镜像重试。保留日志；仅按已核验的厂商恢复流程回到原槽。若无法进入两种 Fastboot 环境，才评估 9008 救援。 |
 | 9008 / EDL：救砖所需的原厂或同次读回分区镜像 | 仅限设备已变砖或无法进入 bootloader Fastboot 与 `fastbootd`。必须有匹配 `PQ84P01 / SM8750` 的授权 programmer、同一基线的分区/LUN 映射与所需 XML，并逐项对照备份 SHA-256。当前 15 个 `_b` 读回文件及哈希见下方“刷前 / 9008 回退核对单”；另需核对实际使用的 programmer、`rawprogram0.xml`–`rawprogram5.xml` 及相关 patch XML 的来源与哈希。`np05j-live-collect-20261231-215213` 的 11 个已校验镜像不能自动视为完整救援集，禁止与其他采集批次拼用。 | 只有救援介质、设备型号、LUN/分区映射、槽位与全部输入哈希一致，且授权流程完成后重新读回的结果匹配对应 manifest，才算恢复通过；最终还需确认原厂 `_b` 可启动。`readbackverify="false"` 不是校验通过的证据。 | programmer / XML / LUN 不匹配、缺哈希、Firehose 报错或传输中断时立即停止后续写入，不换 programmer、不换映射、不混批次。若传输仍在进行，不要盲目拔线或反复断电；保存日志并交由授权维修流程处理。 |
 

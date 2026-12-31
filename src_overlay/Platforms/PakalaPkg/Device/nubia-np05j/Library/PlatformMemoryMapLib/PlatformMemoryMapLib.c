@@ -40,8 +40,16 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     { "Kernel",             0xA8000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN },
     { "XBL Ramdump",        0xB8000000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
     { "DBI Dump",           0xB81C0000, 0x00F00000, NoHob,  MMAP_IO, INITIALIZED, Reserv, UNCACHED_UNBUFFERED_XN },
+#ifdef PABL_NP05J_PREPI_ONLY
+    // Use only the prefix before the first Linux reserved range in the old heap.
+    // Leave the entire tail unmapped, including hwfence-shmem (DTB no-map).
+    { "DXE Heap",           0xB90C0000, 0x0AB40000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN },
+    { "DXE Heap Excluded",  0xC3C00000, 0x129C0000, HobOnlyNoCacheSetting, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
+    { "RamConsole",         0xE4A00000, 0x00200000, HobOnlyNoCacheSetting, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN },
+#else
     { "DXE Heap",           0xB90C0000, 0x1D500000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
     { "RamConsole",         0xE4A00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
+#endif
 
     /*
      * DRAFT_UNVERIFIED / TODO: this E4C range is not present in XBL's static map.

@@ -20,11 +20,13 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 import device_config  # noqa: E402
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
+NP05J_PREPI_STOP_MARKER = b"NP05J UNVERIFIED_TRIAL: MemoryPeim=%r; halted before DXE"
 UNVERIFIED_TRIAL_NOTICE = (
     "UNVERIFIED_TRIAL\n"
     "NP05J-only exploratory build. The NP05J DSDT.aml and Linux firmware DTB FDF members were omitted; "
     "no replacement ACPI table or DTB is supplied.\n"
     "The full strict image verifier was not run. build_ready remains false.\n"
+    "This diagnostic stops after MemoryPeim and before DXE. It does not start the PABL Fastboot UI or Android.\n"
     "DXE patch/hash, Android DTB identity, and ABL memory-map checks remain unverified; no evidence was synthesized.\n"
     "PcdSystemMemorySize candidate: {trial_system_memory_size}; this is not a verified NP05J RAM size.\n"
     "UEFI FD candidate: [0xE4C00000, 0xE5000000); not proven available by the ABL handoff map.\n"
@@ -239,6 +241,19 @@ def main(argv: list[str] | None = None) -> int:
                 "ERROR: --trial-system-memory-size does not match the candidate used by the build "
                 f"(metadata=0x{recorded_size:X}, argument=0x{trial_system_memory_size:X})"
             )
+
+        # Reject older trial images that can run DXE and write to storage.
+        from verify_rebuilt_images import parse_bootimg
+
+        fd_name = Path(cfg["bootimg"]["intermediate_fd_name"])
+        fd_path = interm_dir / f"{fd_name.stem}_UNVERIFIED_TRIAL{fd_name.suffix}"
+        if not fd_path.is_file():
+            raise SystemExit(f"ERROR: Missing NP05J trial FD: {fd_path}")
+        fd_bytes = fd_path.read_bytes()
+        if len(fd_bytes) != 0x00400000 or NP05J_PREPI_STOP_MARKER not in fd_bytes:
+            raise SystemExit("ERROR: NP05J trial FD has the wrong size or lacks the PrePi stop marker; rebuild it")
+        if parse_bootimg(v4_img)["payload"][0x70:] != fd_bytes:
+            raise SystemExit("ERROR: NP05J trial image does not contain the matching PrePi-only FD")
 
     if dist_dir.exists():
         shutil.rmtree(dist_dir)
