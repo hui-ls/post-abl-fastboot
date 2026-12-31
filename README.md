@@ -62,7 +62,7 @@
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：从原厂固件解包、内存对齐、DXE 补丁逆向、声明式建档到 NO_AVB 分区表重命名布局的完整移植步骤。
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Redmi Turbo 4 Pro（`onyx`）与 Xiaomi 12S（`mayfly`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
-- [努比亚 NP05J 读回基线与提取状态](docs/adaptation/nubia-np05j.md)：记录非官方 `_b` 槽读回基线、只读预检入口、证据边界及仍阻止构建的缺口；当前不是可构建机型。
+- [努比亚 NP05J 读回基线、移植草案与回退核对](docs/adaptation/nubia-np05j.md)：记录非官方 `_b` 槽读回基线、`DRAFT_UNVERIFIED / TODO` 证据门禁，以及刷前/9008 回退核对单；当前不是可构建机型。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始
@@ -190,6 +190,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 桥接配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
 - [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`，非 NO_AVB 参考实现）的内存映射、电量计与 DXE 补丁及实机验证记录。
+- [努比亚 NP05J 读回基线、移植草案与回退核对](docs/adaptation/nubia-np05j.md)：草案变更清单、未验证输入门禁与刷前/9008 回退清单；未通过全部证据门禁前不得构建或试机。
 - [一加设备适配速查](docs/adaptation/oneplus.md)：适配文档骨架。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。

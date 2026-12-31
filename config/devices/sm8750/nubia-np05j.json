@@ -7,7 +7,7 @@
   "platform_build_script": "Platforms/PakalaPkg/PlatformBuildNoSb.py",
   "fd_filename": "SM8750_EFI.fd",
   "silicon_seed_from": "Silicon/QC/Sm8850/QcomPkg",
-  "_note": "实验分支离线验证用：E4C 地址仅为候选值；未完成完整 _b 备份及 UEFI/ABL 交接前内存图核验前，不得临时引导或刷写。",
+  "_note": "DRAFT_UNVERIFIED / TODO：仅供草案审阅；E4C 地址是候选值，不是 ABL 交接可用内存的证明。未关闭 status.gates 且未完成完整 _b 回读备份核验前，不得构建、临时引导或刷写。",
   "bootshim": {
     "uefi_base": "0xE4C00000",
     "uefi_size": "0x00400000"
@@ -88,17 +88,23 @@
     "patched_dxe_sha256": {},
     "status": {
       "build_ready": false,
-      "scope": "local unpatched UEFI extraction; build, DXE, memory, and DTB evidence gates remain unverified",
+      "scope": "DRAFT_UNVERIFIED / TODO: local unpatched UEFI extraction only; not build-, boot-, or flash-ready",
       "gates": {
         "PlatformConfigurationMapLib": "READBACK_BACKED: xbl_config_b.img main UEFI FDT int_param values; Post-ABL concurrency overrides are explicit",
-        "PlatformMemoryMapLib": "PROBE_UNVERIFIED: draft reflects the static XBL map; no ABL handoff map proves E4C or the other regions are safe to use",
-        "verify.dxe_binary_patches": "PROBE_UNVERIFIED: empty; local extraction stamp reports patched_dxe_count=0 and no NP05J Post-ABL patch review",
-        "verify.memory_map_checks": "PROBE_UNVERIFIED: unset; no handoff-safe memory ranges are synthesized",
-        "PcdsFixedAtBuild.dsc.inc": "PROBE_UNVERIFIED: draft sets the observed panel geometry only; PcdSystemMemorySize and the remaining NP05J PCD set are not established",
-        "DeviceTreeBlob/Linux/linux-np05j.dtb": "PROBE_UNVERIFIED: required firmware FDT input is absent; vendor_boot Android DTBs are not a substitute",
-        "ACPI/DSDT.aml": "PROBE_UNVERIFIED: no NP05J-specific table; no placeholder is supplied",
-        "patched_dxe_sha256": "PROBE_UNVERIFIED: empty; no reviewed NP05J patch output hashes",
-        "android_dtb_sha256": "PROBE_UNVERIFIED: null; vendor_boot has 10 FDT entries and runtime dtb_idx-to-entry identity is unconfirmed"
+        "bootshim.uefi_base/uefi_size": "DRAFT_UNVERIFIED / TODO: 0xE4C00000/4 MiB remain experiment candidates only; prove the whole range against the ABL handoff map before use",
+        "bootimg output metadata": "DRAFT_UNVERIFIED / TODO: confirm output header version, page size, and OS metadata from NP05J inputs; vendor_boot v4 alone is not proof and TB522 metadata must not be copied",
+        "ABL handoff memory map": "DRAFT_UNVERIFIED / TODO: the static XBL map does not establish post-ABL reclaimable memory or a safe UEFI FD window",
+        "PcdSystemMemorySize": "DRAFT_UNVERIFIED / TODO: total NP05J DRAM size is not established; keep the PCD unset",
+        "PlatformMemoryMapLib": "DRAFT_UNVERIFIED / TODO: retain only source-labelled static XBL entries; do not treat them as a validated ABL handoff map",
+        "verify.memory_map_checks": "DRAFT_UNVERIFIED / TODO: leave unset until each handoff-safe range and its attributes are evidenced",
+        "verify.dxe_binary_patches": "DRAFT_UNVERIFIED / TODO: empty; no NP05J Post-ABL patch offsets or expected bytes have been reviewed",
+        "DXE .reloc review": "DRAFT_UNVERIFIED / TODO: no patch interval has passed NP05J relocation-collision review",
+        "firmware_extract.patched_dxe_sha256": "DRAFT_UNVERIFIED / TODO: empty; no reviewed NP05J patched-driver hashes",
+        "bootimg.intermediate_dtb": "DRAFT_UNVERIFIED / TODO: keep unset until the Android FDT selected from this NP05J vendor_boot is proven",
+        "firmware_extract.android_dtb_sha256": "DRAFT_UNVERIFIED / TODO: null; vendor_boot has 10 FDT entries and runtime dtb_idx-to-entry identity is unconfirmed",
+        "DeviceTreeBlob/Linux/linux-np05j.dtb": "DRAFT_UNVERIFIED / TODO: required independent firmware FDT input is absent; vendor_boot Android DTBs are not a substitute",
+        "ACPI/DSDT.aml source": "DRAFT_UNVERIFIED / TODO: no NP05J-specific source or confirmed basis for an open-source stub; do not add a placeholder",
+        "oem_profile": "DRAFT_UNVERIFIED / TODO: keep empty until NP05J-specific OEM capabilities are evidenced"
       }
     }
   }

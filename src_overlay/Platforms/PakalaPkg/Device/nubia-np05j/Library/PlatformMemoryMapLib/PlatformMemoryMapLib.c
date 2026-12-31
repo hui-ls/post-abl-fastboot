@@ -9,7 +9,8 @@
  *
  * XBL reports its UEFI FD at 0xA7000000 and RamConsole at
  * [0xE4A00000, 0xE4C00000). The E4C FD entry below is only the configured
- * 4 MiB experiment candidate; it is PROBE_UNVERIFIED.
+ * 4 MiB experiment candidate; it is DRAFT_UNVERIFIED / TODO until the ABL
+ * handoff map proves the complete range available.
  */
 static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     /* Static XBL /soc/memorymap entries */
@@ -43,11 +44,12 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     { "RamConsole",         0xE4A00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN },
 
     /*
-     * PROBE_UNVERIFIED: this E4C range is not present in XBL's static map.
+     * DRAFT_UNVERIFIED / TODO: this E4C range is not present in XBL's static map.
      * Address/size come from the NP05J experiment configuration; the descriptor
      * attributes are provisional. No ABL handoff evidence proves it available.
      */
     { "UEFI FD",            0xE4C00000, 0x00400000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK },
+    /* Directly read from NP05J xbl_config_b: static XBL evidence only. */
     { "Display Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN },
 
     /* Static XBL /soc/registermap entries */

@@ -2,6 +2,20 @@
 
 [返回 README](../../README.md) | [新设备适配完整指南](new-device-guide.md)
 
+## NP05J 移植草案变更清单
+
+草案基线固定为 `np05j-exp-e4c @ 1257f4c5b0145aa8d7335302ffd467c30918fd3d`。以下是按 `lenovo-tb522.json` 的声明式区块整理的审阅清单，不代表 NP05J 已具备构建或试机条件。所有未完成项均标为 `DRAFT_UNVERIFIED / TODO`；不从 TB522 填入机型专属地址、PCD、OEM 能力或 DXE 补丁值。
+
+| 草案范围 | 本次处理 | 未关闭项 / 禁止推断 |
+| --- | --- | --- |
+| `config/devices/sm8750/nubia-np05j.json` | 保留 `bootshim`、`bootimg`、`oem_profile`、`firmware_extract`、`verify` 的设备档案结构；为缺证据项登记显式 gate。 | `0xE4C00000` / 4 MiB 仍只是 BootShim 候选；`PcdSystemMemorySize`、完整 PCD、`memory_map_checks`、OEM 能力均不补造。 |
+| `PcdsFixedAtBuild.dsc.inc` | 保留读回面板 XML 支持的 `2400x1504`。 | `PcdSystemMemorySize` 和其余未证实 PCD 保持未设置，并标为 `DRAFT_UNVERIFIED / TODO`。 |
+| `PlatformMemoryMapLib.c` | 保留从 NP05J `xbl_config_b.img` 主 UEFI FDT 读取的静态 XBL 条目；其中 `Display_Reserved` `0xFC800000/0x02B00000` 确实出现在 NP05J 读回件中，并非以 TB522 数据代填。 | 静态 XBL 图不是 ABL 交接图；E4C 候选及任何可回收/可用范围仍需 ABL 交接证据。没有证据时不新增 `Kernel Log` 或 `memory_map_checks`。 |
+| DXE / APRIORI | 保留从 NP05J `_b` UEFI 整理出的候选清单及已配置的相对顺序；继续按策略省略 `GlinkDxe`、`QRKSDxe`。 | `verify.dxe_binary_patches`、补丁后 SHA-256 和 `.reloc` 审查均保持空/未完成；不复制 TB522 或其他 SM8750 机型的偏移。 |
+| Android DTB / 固件 Linux FDT / DSDT | 不新增二进制占位文件。 | Android FDT 选择、`bootimg.intermediate_dtb` 与哈希待证；`linux-np05j.dtb` 必须是独立固件 FDT 输入；DSDT 来源或是否可用 36 字节开源桩都待确认。三项均为 `DRAFT_UNVERIFIED / TODO`。 |
+
+`run #8` FD 的静态盘点（SHA-256 `ba8b3f641b9ffe0772c58a80a8558c33775a8f886cb23aa3dd5c9caa75590ea6`）显示 96 个唯一 APRIORI GUID，配置要求的 DXE 相对顺序匹配；这只支持该 FD 的封装/顺序检查，不关闭上述内存、DTB、DSDT 或 DXE 补丁 gate。
+
 ## 基线身份
 
 设备档案 `config/devices/sm8750/nubia-np05j.json` 将唯一提取基线标识为：
@@ -36,12 +50,44 @@ seed 名称固定为 `sm8750-nubia-np05j.tar.xz`，本地缓存与待传包位�
 
 ### 仍未验证的项目
 
-- `verify.dxe_binary_patches` 和 `firmware_extract.patched_dxe_sha256` 保持空值。当前 seed stamp 记录 `patched_dxe_count=0`；读回的原厂 DXE 本身不能证明 Post-ABL 补丁偏移、期望字节或打补丁后的哈希。
-- 主 UEFI FDT 给出静态 XBL 布局，例如 `DXE_Heap` `[0xB90C0000,0xD65C0000)`、`RamConsole` `[0xE4A00000,0xE4C00000)`、原厂 `UEFI_FD` `[0xA7000000,0xA7400000)`。配置中的候选 FD 窗口从 `0xE4C00000` 开始，恰好接在该 `RamConsole` 之后，但未被该静态表证明为 ABL 交接时可用。Linux `/proc/iomem` 也不是该交接时刻的内存图。`verify.memory_map_checks` 继续未配置，且不创建 `PlatformMemoryMapLib` 或推定 `"Kernel Log"` 区域。
-- `DeviceTreeBlob/Linux/linux-np05j.dtb` 是严格构建的固件输入：`Pakala.fdf` 引入 `PakalaPkg/Include/FDT.inc`，后者将 `linux-$(FDT)` 作为 freeform 加入 FV；平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
-- `PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集；不以其他机型的内存容量、品牌或显示设置补齐。
-- `ACPI/DSDT.aml` 没有 NP05J 专属依据，当前不提供占位表。
+- `DRAFT_UNVERIFIED / TODO`：`verify.dxe_binary_patches` 和 `firmware_extract.patched_dxe_sha256` 保持空值。当前 seed stamp 记录 `patched_dxe_count=0`；读回的原厂 DXE 本身不能证明 Post-ABL 补丁偏移、期望字节或打补丁后的哈希，`.reloc` 冲突也尚未审查。
+- `DRAFT_UNVERIFIED / TODO`：主 UEFI FDT 给出静态 XBL 布局，例如 `DXE_Heap` `[0xB90C0000,0xD65C0000)`、`RamConsole` `[0xE4A00000,0xE4C00000)`、原厂 `UEFI_FD` `[0xA7000000,0xA7400000)`。同一读回件还列出 `Display_Reserved` `[0xFC800000,0xFF300000)`；该数字与 TB522 相同，但来源是 NP05J 自己的静态 XBL FDT，不代表 ABL 交接时的动态可用图。配置中的候选 FD 窗口从 `0xE4C00000` 开始，恰好接在 `RamConsole` 之后，仍未被证明可用。Linux `/proc/iomem` 也不是该交接时刻的内存图。`verify.memory_map_checks` 继续未配置，且不推定 `"Kernel Log"` 区域。
+- `DRAFT_UNVERIFIED / TODO`：`DeviceTreeBlob/Linux/linux-np05j.dtb` 是严格构建的独立固件 FDT 输入：`Pakala.fdf` 引入 `PakalaPkg/Include/FDT.inc`，后者将 `linux-$(FDT)` 作为 freeform 加入 FV；平台构建脚本为 NP05J 生成 `np05j.dtb` 名称。它不同于 `vendor_boot_b.img` 中供 Android 内核使用的 FDT；没有证据把某个未确认的 Android FDT 直接替代为该固件输入。
+- `DRAFT_UNVERIFIED / TODO`：`PcdsFixedAtBuild.dsc.inc` 尚缺少完整、可追溯的 NP05J PCD 集，尤其没有 `PcdSystemMemorySize`；不以其他机型的内存容量、品牌或显示设置补齐。
+- `DRAFT_UNVERIFIED / TODO`：`ACPI/DSDT.aml` 没有 NP05J 专属来源，也未确认可采用 36 字节开源桩，当前不提供占位表。
 
-默认严格预检保持不变。`--probe-unverified` 只在 NP05J 入口中标记/跳过空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，以及 `FDT.inc` 中包含 Linux DTB 的整个 freeform；严格构建保留两者，且不生成替代 ACPI 表或 DTB。
+默认严格预检保持不变。未关闭的证据 gate 统一标为 `DRAFT_UNVERIFIED / TODO`。脚本参数 `--probe-unverified` 是单独的显式探针机制：它会跳过部分空的 DXE 补丁与内存图声明、缺失的 Android DTB 哈希，以及缺失的 DSDT、PCD、Linux FDT 和 `PlatformMemoryMapLib` 文件门禁；`PlatformConfigurationMapLib` 仍是必需项，并由上述读回参数支持。已提供的哈希仍做格式检查，profile 不会被写入合成哈希、DTB、DSDT 或内存地址。显式探针还会通过独立 FDF 宏省略 `ACPI.inc` 中唯一的 NP05J `DSDT.aml` RAW 成员，以及 `FDT.inc` 中包含 Linux DTB 的整个 freeform；严格构建保留两者，且不生成替代 ACPI 表或 DTB。
 
 只读检查可使用 `bash scripts/build_np05j_firmware.sh --probe-unverified --preflight-only`；`--preflight-only` 会在预检后退出，不派发构建。单独使用 `--probe-unverified` 仍会在预检通过后派发干净构建，因此预检通过不等于镜像可构建或可安全启动。探针省略 DSDT 与 Linux FDT 不代表 ACPI 或 FDT 已验证；其他缺失文件仍可能是 DSC/FDF 实际构建输入。即使探针构建成功，缺少这两项的产物也不得启动或刷写；在补齐可追溯的 NP05J 输入并完成 DXE 审查前，不生成、临时引导或刷写实验镜像。
+
+## 刷前 / 9008 回退核对单
+
+当前状态为 NO-GO：此清单只用于收集和复核证据，不是刷写授权，也不包含写入命令。所有回读件必须来自同一 NP05J 设备和可证明一致的 `_b` 固件基线；不得把 `_a`、TB522 或其他日期/版本的分区混入回退集。文件路径、字节数、SHA-256 和副本位置应在本地核对记录中填写，不要把设备序列号或个人标识提交到仓库。
+
+| 分区 | 必须核对并记录 | 完成 |
+| --- | --- | --- |
+| `abl_b` | 原始读回文件；设备/槽位；字节数与 SHA-256；至少两份可读副本；与同基线其余分区的对应关系。 | [ ] |
+| `boot_b` | 原始读回文件；字节数与 SHA-256；确认不是 `boot_a` 或已改写镜像；回退副本可读。 | [ ] |
+| `init_boot_b` | 原始读回文件；字节数与 SHA-256；确认与 `boot_b` 属于同一基线；回退副本可读。 | [ ] |
+| `uefi_b` | 原始分区读回文件（不要以规范化后的 `uefi.elf` 代替）；字节数与 SHA-256；回退副本可读。 | [ ] |
+| `vendor_boot_b` | 原始读回文件；字节数与 SHA-256；记录 DTB 条目盘点；确认与 `boot_b` / `init_boot_b` 属于同一基线。 | [ ] |
+| `xbl_b` | 原始读回文件；字节数与 SHA-256；确认机型、槽位及签名/版本来源；回退副本可读。 | [ ] |
+| `xbl_config_b` | 原始读回文件；字节数与 SHA-256；确认与 `xbl_b` 配套；回退副本可读。 | [ ] |
+| `dtbo_b` | 原始读回文件；字节数与 SHA-256；确认与同一 `_b` 固件基线对应，不接受仅凭文件名推定。 | [ ] |
+
+本次只读文件盘点中，前七项可在 `np05j_b_backup/` 找到；`dtbo_b.img` 位于另一份 readback 目录，当前没有证据证明两处读回属于同一采集/固件基线。因此整组回退集仍为 `DRAFT_UNVERIFIED / TODO`，在完成关联和逐项校验前不得视为完整备份。
+
+### 写入前门禁
+
+- [ ] 在设备端确认 NP05J 型号/板级身份及当前槽位；将设备序列号仅记在本地操作记录中。
+- [ ] 上表八项均完成逐文件读回、长度和 SHA-256 核对；两份副本可独立读取，且所有文件能对应到同一 `_b` 基线。
+- [ ] 9008 恢复所需的授权 programmer、机型匹配的分区映射/LUN 与恢复介质已离线核对；不得用其他机型或不同基线的 programmer/分区表替代。
+- [ ] `PcdSystemMemorySize`、ABL 交接内存图、Android/Linux FDT、DSDT 来源、DXE 补丁偏移及 `.reloc` 等 gate 均已有可追溯证据和复核记录；当前尚未满足。
+- [ ] 当前设备档案仍为 `build_ready: false`；在证据审阅完成前，不构建、不临时引导、不刷写、不回锁 Bootloader。
+
+### 9008 回退准备与复核
+
+- [ ] 先确认目标设备、programmer、分区表版本和 LUN 映射完全匹配；任何不匹配或识别不确定时停止写入并重新核对。
+- [ ] 回退介质使用上述同一基线的原始八项备份；按设备厂商/授权服务流程决定恢复顺序，不在本清单中臆定写入顺序或提供写入命令。
+- [ ] 回退后重新读回对应 `_b` 分区，与备份记录中的长度和 SHA-256 逐项比对；不得只凭工具显示“成功”判定恢复完成。
+- [ ] 确认槽位与原厂签名启动链状态后，再依设备既有服务流程验证启动；恢复完整性未确认前不回锁、不继续实验。

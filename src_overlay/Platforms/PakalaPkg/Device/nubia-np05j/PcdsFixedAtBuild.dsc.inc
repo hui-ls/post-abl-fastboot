@@ -3,8 +3,8 @@
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferWidth|2400
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferHeight|1504
 
-  # PROBE_UNVERIFIED: PcdSystemMemorySize is intentionally unset; the static
-  # XBL partitions do not establish total RAM or the ABL handoff map.
+  # DRAFT_UNVERIFIED / TODO: PcdSystemMemorySize is intentionally unset; the
+  # static XBL partitions do not establish total RAM or the ABL handoff map.
   # PcdMipiFrameBufferPixelBpp, device SMBIOS identity, OEM capability flags,
   # watchdog policy, and safe-area settings also remain unassigned here.
   # Package defaults, if any, are not NP05J evidence; do not copy per-device
