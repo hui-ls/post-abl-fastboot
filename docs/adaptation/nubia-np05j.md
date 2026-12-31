@@ -195,6 +195,144 @@ fastboot boot $Image
 
 若设备仍在 Fastboot，尝试 `fastboot reboot` 返回原有活动槽位；若屏幕停滞，等待约一分钟后长按电源键强制重启，再确认原厂系统和 `_b` 槽可启动。若 `fastboot boot` 不受支持、返回错误或设备身份/槽位无法确认，停止，不要改用分区写入。整个试验流程不提供 `fastboot flash` 命令。
 
+## CI、试跑与恢复通道
+
+### 云端 `UNVERIFIED_TRIAL` 验收（不依赖本地 YAML 解析器）
+
+GitHub Actions 会在服务端解析 `.github/workflows/build.yml`；本机无需安装 YAML parser。dispatch 前必须确认 GitHub 上已有 `np05j-exp-e4c-trial` ref，Actions 页面选中该 ref 后的 dispatch 表单确实接受 `unverified_trial` 与 `sync_update_json` 输入，并且私有 firmware seed 与 `FW_SEED_GH_TOKEN` 可用。截至本次记录，trial 分支尚未推送、没有对应远端 ref；本地缓存的 `origin/main` workflow 也未声明 `unverified_trial` 输入。本轮不推送、不触发 workflow；若 Actions 不接受该输入，则停止，不改 `origin/main`，也不退回普通构建：
+
+```bash
+gh auth status
+gh repo view --json nameWithOwner
+gh workflow run build.yml \
+  --ref np05j-exp-e4c-trial \
+  -f devices=sm8750/nubia-np05j \
+  -f unverified_trial=true \
+  -f create_draft_release=false \
+  -f sync_update_json=false
+gh run list --workflow build.yml --branch np05j-exp-e4c-trial --limit 5
+```
+
+从输出中人工选定本次 `RUN_ID`，确认 workflow dispatch 的 ref、commit 和结论；不要把失败、取消或其他 ref 的产物作为试跑镜像：
+
+```powershell
+$RunId = '<RUN_ID>'
+$Run = gh run view $RunId --json status,conclusion,event,headBranch,headSha,jobs,url | ConvertFrom-Json
+$Run | Select-Object status, conclusion, event, headBranch, headSha, url
+$Run.jobs | Select-Object name, conclusion | Format-Table
+if ($Run.status -ne 'completed' -or $Run.conclusion -ne 'success' -or
+    $Run.event -ne 'workflow_dispatch' -or $Run.headBranch -ne 'np05j-exp-e4c-trial') {
+    throw 'Run status/ref/event mismatch; do not use its artifact'
+}
+$PrepareJobs = @($Run.jobs | Where-Object name -eq 'Resolve Target Device Matrix')
+$BuildJobs = @($Run.jobs | Where-Object name -like 'Build sm8750/nubia-np05j*')
+$ModuleJobs = @($Run.jobs | Where-Object name -eq 'Build Android OTA Bridge Module')
+$ReleaseJobs = @($Run.jobs | Where-Object name -eq 'Tag & Publish Draft Release')
+if ($PrepareJobs.Count -ne 1 -or $PrepareJobs[0].conclusion -ne 'success' -or
+    $BuildJobs.Count -ne 1 -or $BuildJobs[0].conclusion -ne 'success' -or
+    $ModuleJobs.Count -ne 1 -or $ModuleJobs[0].conclusion -ne 'skipped' -or
+    $ReleaseJobs.Count -ne 1 -or $ReleaseJobs[0].conclusion -ne 'skipped') {
+    throw 'Unexpected job matrix; do not use the artifact'
+}
+
+$ArtifactName = "pabl-fb-sm8750-nubia-np05j-$($Run.headSha)-UNVERIFIED_TRIAL"
+$ArtifactDir = Join-Path $PWD 'np05j-trial-artifact'
+if (Test-Path -LiteralPath $ArtifactDir) { throw 'Choose a new empty artifact directory to avoid stale files' }
+gh run download $RunId --name $ArtifactName --dir $ArtifactDir
+$TrialMarker = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'UNVERIFIED_TRIAL.txt')
+if ($TrialMarker.Count -ne 1) { throw 'Expected exactly one UNVERIFIED_TRIAL artifact directory' }
+$TrialDir = $TrialMarker[0].DirectoryName
+$Images = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter 'PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img')
+if ($Images.Count -ne 1) { throw 'Expected exactly one marked NP05J trial image' }
+if (@(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'update.json').Count -ne 0) {
+    throw 'Unexpected update.json in trial artifact'
+}
+if (@(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'pabl_ota_bridge.zip').Count -ne 0) {
+    throw 'Unexpected OTA module in trial artifact'
+}
+$MetaEnv = Get-Content -LiteralPath (Join-Path $TrialDir 'BUILD_META.env') -Raw
+foreach ($Required in @('BUILD_STATUS=UNVERIFIED_TRIAL','BUILD_READY=0','STRICT_IMAGE_VERIFICATION=SKIPPED','RELEASE_ELIGIBLE=0')) {
+    if ($MetaEnv -notmatch [regex]::Escape($Required)) { throw "Missing metadata: $Required" }
+}
+Get-Content -LiteralPath (Join-Path $TrialDir 'UNVERIFIED_TRIAL.txt')
+Get-FileHash -LiteralPath $Images[0].FullName -Algorithm SHA256
+$Archives = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter '*_intermediates.zip')
+if ($Archives.Count -ne 1) { throw 'Expected exactly one trial intermediates archive' }
+@'
+import json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    meta = json.loads(archive.read("build_meta.json"))
+    assert "verification_report.json" not in archive.namelist()
+assert meta["artifact_status"] == "UNVERIFIED_TRIAL"
+assert meta["build_ready"] is False
+assert meta["strict_image_verification"] == "SKIPPED"
+assert meta["release_eligible"] is False
+assert meta["trial_system_memory_size_candidate"] == "0x300000000"
+assert meta["omitted_fdf_members"] == ["NP05J DSDT.aml", "NP05J Linux firmware DTB"]
+assert meta["trial_uefi_fd_candidate"] == {
+    "base": "0xE4C00000", "size": "0x00400000",
+    "end_exclusive": "0xE5000000", "status": "UNVERIFIED_TRIAL"
+}
+print("UNVERIFIED_TRIAL metadata OK; not VERIFIED or release eligible")
+'@ | python - $Archives[0].FullName
+if ($LASTEXITCODE -ne 0) { throw 'Trial archive metadata check failed' }
+```
+
+通过标准：`prepare` 与 NP05J trial build 成功；run 的 `Build Android OTA Bridge Module` 和 `Tag & Publish Draft Release` 均为 `skipped`；artifact 名称、单个镜像、marker、metadata 与 omission 列表全部匹配；没有 `update.json` 或 OTA ZIP。`draft-release` 被跳过且输入 `sync_update_json=false`，所以不得创建 tag/Release 或同步更新文件。任何条件不符、run 失败/取消、artifact 缺失或 metadata 不一致，立即停止并保留 `RUN_ID` 与日志；不要启动镜像，也不要通过放宽输入重跑。这里的成功只表示隔离 CI 路径通过，不表示镜像已验证或可安全启动。
+
+### 试跑与救援通道矩阵
+
+以下通道不可互换：bootloader Fastboot、Android 用户空间 `fastbootd` 与 Qualcomm 9008/EDL 是不同运行环境。此矩阵不授权分区写入，也不提供写入命令。
+
+| 档位 / 镜像类型 | 适用前提与核验 | 通过标准 | 卡死 / 掉线时立即动作 |
+| --- | --- | --- | --- |
+| 内存试跑：带 `UNVERIFIED_TRIAL` 标记的 boot image | 只用前文的 `fastboot boot`；先核对 `PQ84P01 / SM8750`、当前 `_b` 槽、bootloader 解锁状态、镜像名与 SHA-256。它是一次性内存启动，不把镜像写入分区。 | 只记录实际到达的启动阶段、日志与现象；试跑后能回到原厂 `_b` 并再次确认槽位。未达到预期也只能记为失败/不确定，不能据此推断 E4C 安全。 | 命令报错、身份/槽位不明或 USB 掉线时，不转去任何写入通道；设备冻结时等待约一分钟后长按电源键。重新连接后先确认原厂 `_b`；若不能恢复，停止实验并转授权维修流程。 |
+| `fastbootd`：明确由用户空间托管的动态 / 逻辑分区镜像 | 仅当设备文档和分区元数据确认目标是该逻辑/动态分区时考虑；只读确认 `fastboot getvar is-userspace` 返回 `yes`，并核对分区类型/容量、当前槽及镜像版本。与本次 `_b` 基线有关的槽位必须一致；不因 bootloader Fastboot 能识别设备就假定它能管理该分区。此试验不进行写入。 | 只有模式、分区映射、槽位、镜像和同基线备份全部吻合，才算通过“准入核验”；这不等于写入通过。若变量不支持、分区不明或目标不是用户空间托管分区，结论为 NO-GO。 | 任一核验项不一致或操作中掉线，停止后续操作，不试 `_a`、不切槽、不用另一镜像重试。保留日志；仅按已核验的厂商恢复流程回到原槽。若无法进入两种 Fastboot 环境，才评估 9008 救援。 |
+| 9008 / EDL：救砖所需的原厂或同次读回分区镜像 | 仅限设备已变砖或无法进入 bootloader Fastboot 与 `fastbootd`。必须有匹配 `PQ84P01 / SM8750` 的授权 programmer、同一基线的分区/LUN 映射与所需 XML，并逐项对照备份 SHA-256。当前 15 个 `_b` 读回文件及哈希见下方“刷前 / 9008 回退核对单”；另需核对实际使用的 programmer、`rawprogram0.xml`–`rawprogram5.xml` 及相关 patch XML 的来源与哈希。`np05j-live-collect-20261231-215213` 的 11 个已校验镜像不能自动视为完整救援集，禁止与其他采集批次拼用。 | 只有救援介质、设备型号、LUN/分区映射、槽位与全部输入哈希一致，且授权流程完成后重新读回的结果匹配对应 manifest，才算恢复通过；最终还需确认原厂 `_b` 可启动。`readbackverify="false"` 不是校验通过的证据。 | programmer / XML / LUN 不匹配、缺哈希、Firehose 报错或传输中断时立即停止后续写入，不换 programmer、不换映射、不混批次。若传输仍在进行，不要盲目拔线或反复断电；保存日志并交由授权维修流程处理。 |
+
+当前记录仅支持以下基线事实：快照 `np05j-live-collect-20261231-215213` 的 11 个分区镜像 SHA-256 已核验；`_b` 静态 27 条 XBL 区间与 `PlatformMemoryMapLib.c` 一致；E4C 候选地址在本次镜像原始字节搜索中未命中。最后一项不是内存可用性证明，静态 XBL 表也不是 ABL 运行时交接图。
+
+9008 备份清单对应下方 15 项：`abl_b.img`、`boot_b.img`、`init_boot_b.img`、`uefi_b.img`、`vendor_boot_b.img`、`xbl_b.img`、`xbl_config_b.img`、`dtbo_b.img`、`vbmeta_b.img`、`vbmeta_system_b.img`、`pvmfw_b.img`、`gpt_main4.bin`、`devcfg_b.img`、`tz_b.img`、`aop_b.img`。逐项核对文件名、长度和 SHA-256；`rawprogram0.xml`–`rawprogram5.xml`、所需 patch XML 与授权 programmer 也必须来自已确认的同一救援包并单独记录来源/哈希。只读检查示例：
+
+```powershell
+$BackupDir = 'C:\path\to\verified\np05j-b-backup'
+$RequiredFiles = @(
+    'abl_b.img','boot_b.img','init_boot_b.img','uefi_b.img','vendor_boot_b.img',
+    'xbl_b.img','xbl_config_b.img','dtbo_b.img','vbmeta_b.img','vbmeta_system_b.img',
+    'pvmfw_b.img','gpt_main4.bin','devcfg_b.img','tz_b.img','aop_b.img'
+)
+$Paths = @($RequiredFiles | ForEach-Object { Join-Path $BackupDir $_ })
+if (@($Paths | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -ne 0) {
+    throw 'Incomplete rescue backup set'
+}
+Get-FileHash -Algorithm SHA256 -Path $Paths | Format-Table Path, Hash
+```
+
+### 单次内存 / E4C 试跑记录模板
+
+每次只记录一次启动尝试。设备序列号只留在用户本地操作记录，不写入仓库；不要要求 HOB 或 `EFI_RAMPARTITION_PROTOCOL` 才能填写此表。
+
+| 记录项 | 本次观察 |
+| --- | --- |
+| UTC 时间 / 试跑编号 / operator | `<填写>` |
+| 设备型号 / SoC / 当前槽（试跑前、试跑后） | `PQ84P01 / SM8750 / <填写>` |
+| 输入快照 / manifest 路径与 SHA-256 | `np05j-live-collect-20261231-215213 / <填写>` |
+| trial 分支 HEAD / artifact 镜像 SHA-256 | `<填写>` |
+| 通道 | `bootloader fastboot + fastboot boot` / `<其他仅填写已授权通道>` |
+| `PcdSystemMemorySize` 候选 | `0x300000000`；构建期候选，不代表实测 DRAM 容量 |
+| live-DTB `/memory` 区间和 | `0x2CC0AF000`；与 PCD 候选并列记录，不等同于 ABL handoff 可用内存 |
+| 启动阶段与现象 | `<屏幕 / 串口或现有日志 / 错误码；记录原始观察，不推断安全性>` |
+| E4C 候选 `[0xE4C00000, 0xE5000000)` | `<是否与已知静态区间冲突 / 观察到的症状 / 原始字节搜索命中；未观察到也填“无”，不能记为安全>` |
+| 回退方式 / 从异常到恢复原厂 `_b` 的耗时 | `<填写；若未恢复，明确记录未恢复>` |
+| 回退后确认 / 日志与 SHA-256 | `<当前槽、原厂启动结果、日志位置及哈希>` |
+| 结论 / 复核人 | `PASS（仅本次预设观察项）` / `FAIL` / `INCONCLUSIVE`；`<填写>` |
+
+若设备卡死、掉线、槽位改变或不能回到原厂 `_b`，立即停止并标记 `FAIL` 或 `INCONCLUSIVE`；不要把不完整日志补写成通过，也不要自动升级到 fastbootd 或 EDL。
+
+### 关键分区禁区
+
+`uefi_b.img`、`xbl_b.img`、`xbl_config_b.img` 与 `abl_b.img` 属于启动链关键输入。本次 `UNVERIFIED_TRIAL` 只允许内存试跑，绝不生成这些分区的一键写入脚本；bootloader Fastboot 与 `fastbootd` 均不是本试验的救砖授权。只有明确处于 9008/EDL 救砖、核实同设备同基线备份哈希、programmer 与 LUN 映射，并按授权服务流程审阅后，才可另行评估救援步骤。本次仍不生成任何分区刷写脚本。
+
 ## 刷前 / 9008 回退核对单
 
 来源一致性门禁已解除：设备所有者确认 `D:\3pro\beifen\weihuisuo\np05j-b-backup\` 是 NP05J 同设备、同次读回的完整 `_b` 基线。该结论只解除备份来源不一致这一项；整机状态仍为 NO-GO，`build_ready` 仍为 `false`，不代表内存图、PCD、DXE、FDT 或 DSDT 已验证，也不授权常规构建或刷写。隔离试验与临时引导检查仍须遵守上文 `UNVERIFIED_TRIAL` 边界。
@@ -243,6 +381,6 @@ fastboot boot $Image
 ### 9008 回退准备与复核
 
 - [ ] 先确认目标设备、programmer、分区表版本和 LUN 映射完全匹配；任何不匹配或识别不确定时停止写入并重新核对。
-- [ ] 回退介质使用上述同一基线的原始八项备份；按设备厂商/授权服务流程决定恢复顺序，不在本清单中臆定写入顺序或提供写入命令。
+- [ ] 9008 所需介质必须按已核验的目标分区/LUN 映射准备；上表八项是写入前核心基线核对，不自动构成完整 EDL 救援集。完整备份参照前述 15 项及其 SHA-256，并核验所用 programmer/XML；恢复顺序只按授权服务流程决定，不在本清单中臆定写入顺序或提供写入命令。
 - [ ] 回退后重新读回对应 `_b` 分区，与备份记录中的长度和 SHA-256 逐项比对；不得只凭工具显示“成功”判定恢复完成。
 - [ ] 确认槽位与原厂签名启动链状态后，再依设备既有服务流程验证启动；恢复完整性未确认前不回锁、不继续实验。

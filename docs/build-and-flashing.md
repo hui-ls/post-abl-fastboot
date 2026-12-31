@@ -232,3 +232,129 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 - 本地种子生成与发布助手：维护人员可使用 `scripts/publish_seed.py --device <soc>/<device> --firmware <本地线刷包/目录或远程 OTA payload URL>` 串联导出、临时目录回验、`gh release upload --clobber` 上传、LF 规范化更新 `SHA256SUMS.txt`、远端资产复核与可选 `--trigger-build` 触发单机型云端构建测试。脚本仅复用本机已登录的 `gh` CLI 会话（不接受也不保存任何 token），默认从 `origin` 推导 `<owner>/post-abl-fastboot-seeds@seeds-v1`，支持 `--dry-run` 预演、`--encrypt`（经 `FW_SEED_PASSPHRASE` 或交互输入加密）与退出自动清理临时文件。
 - 若在 `main` 分支触发并启用 `sync_update_json`，需提前在仓库 Settings -> Actions -> General 中允许工作流创建 Tag、Release 并写入分支，且 `main` 分支保护未拦截 `github-actions[bot]`。
 - 版本更新日志约定（`docs/changelog/<tag>.md`）：触发工作流且手动填写 `tag_name`（不含 `/`）时，若仓库中存在同名文件 `docs/changelog/<tag>.md`，`draft-release` 会将其内容置于 Draft Release 正文顶部（位于 `Automated CI Build` 元数据与 SHA-256 之前），并通过 `--changelog-url` 将 `update.json` 顶层 `changelog` 指向 `https://raw.githubusercontent.com/<repo>/<tag>/docs/changelog/<tag>.md`（供 KernelSU / APatch 管理器拉取纯 Markdown）；使用自动生成 tag（`vYYYY.MM.DD-<short_sha>`）或文件不存在时跳过注入，顶层 `changelog` 回退到 `main/README.md`。`pabl_fb.changelog` 与 `devices.<spec>.changelog` 始终保持指向对应的 GitHub Release 页面。触发带手动 `tag_name` 的 CI 前需先将该 changelog 文件提交并推送到目标分支。
+
+### NP05J `UNVERIFIED_TRIAL` 手动 dispatch 与验收
+
+以下只用于显式隔离的 NP05J trial，不是普通构建或发布流程。本机不需要 YAML 解析器：以 GitHub Actions 页面实际显示的 workflow dispatch 表单、run 的 ref/SHA 和 job 结论为准。触发前先确认远端存在已审核的 `np05j-exp-e4c-trial` ref，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`；当前 `origin/main` 的 workflow 没有该输入，不能改用 `main`、普通构建或删掉该输入绕过门禁。本轮文档维护不推送分支、不触发 workflow。
+
+触发前逐项确认：
+
+- [ ] `gh auth status` 显示预期 GitHub 账户，`gh repo view --json nameWithOwner` 显示预期仓库；GitHub Actions 页面选中 `np05j-exp-e4c-trial`，表单包含 `unverified_trial` 与 `sync_update_json` 输入。
+- [ ] 远端 ref 指向已审核的 trial commit；仓库 Secret `FW_SEED_GH_TOKEN` 可读私有 seed 仓库，且所需 `sm8750-nubia-np05j.tar.xz` 资产存在（若使用加密 seed，还需配置对应 passphrase）。不得在日志、工单或文档中粘贴 token/passphrase。
+- [ ] 输入精确为 `devices=sm8750/nubia-np05j`、`unverified_trial=true`、`create_draft_release=false`、`sync_update_json=false`；`include_all_devices=false` 且 `tag_name` 留空。`devices` 不得追加其他目标。
+- [ ] 若表单缺少上述输入、ref/SHA 无法确认、私有 seed 不可用或触发被拒绝，立即停止；不要改 `origin/main`，也不要回退到普通 NP05J build。
+
+可在目标仓库目录用 GitHub CLI 触发；这只调用 GitHub 服务端，不在本机解析 YAML。仅在以上核对通过并获得单独触发授权后执行：
+
+```bash
+gh auth status
+gh repo view --json nameWithOwner
+gh workflow run build.yml \
+  --ref np05j-exp-e4c-trial \
+  -f devices=sm8750/nubia-np05j \
+  -f include_all_devices=false \
+  -f unverified_trial=true \
+  -f create_draft_release=false \
+  -f sync_update_json=false
+gh run list --workflow build.yml --branch np05j-exp-e4c-trial --limit 10
+```
+
+从列表中人工选出本次 `RUN_ID`，把批准的完整 40 位 commit SHA 填入 `$ExpectedSha` 后核验 ref、事件、结论和 job 矩阵：
+
+```powershell
+$RunId = '<RUN_ID>'
+$ExpectedSha = '<APPROVED_40_CHARACTER_COMMIT_SHA>'
+$Run = gh run view $RunId --json status,conclusion,event,headBranch,headSha,jobs,url | ConvertFrom-Json
+$Run | Select-Object status, conclusion, event, headBranch, headSha, url
+$Run.jobs | Select-Object name, conclusion | Format-Table
+if ($Run.status -ne 'completed' -or $Run.conclusion -ne 'success' -or
+    $Run.event -ne 'workflow_dispatch' -or $Run.headBranch -ne 'np05j-exp-e4c-trial' -or
+    $Run.headSha -ne $ExpectedSha) {
+    throw 'Run status/ref/SHA/event mismatch; reject its artifact'
+}
+$PrepareJobs = @($Run.jobs | Where-Object name -eq 'Resolve Target Device Matrix')
+$BuildJobs = @($Run.jobs | Where-Object name -eq 'Build sm8750/nubia-np05j (UNVERIFIED_TRIAL)')
+$ModuleJobs = @($Run.jobs | Where-Object name -eq 'Build Android OTA Bridge Module')
+$ReleaseJobs = @($Run.jobs | Where-Object name -eq 'Tag & Publish Draft Release')
+if ($PrepareJobs.Count -ne 1 -or $PrepareJobs[0].conclusion -ne 'success' -or
+    $BuildJobs.Count -ne 1 -or $BuildJobs[0].conclusion -ne 'success' -or
+    $ModuleJobs.Count -ne 1 -or $ModuleJobs[0].conclusion -ne 'skipped' -or
+    $ReleaseJobs.Count -ne 1 -or $ReleaseJobs[0].conclusion -ne 'skipped') {
+    throw 'Unexpected job matrix; reject its artifact'
+}
+```
+
+预期 job 结论为 `prepare=success`、NP05J trial `build=success`、`Build Android OTA Bridge Module=skipped`、`Tag & Publish Draft Release=skipped`。`Sync update.json to main` 是 Draft Release job 内的 step，不是独立 job；Draft Release job 必须跳过，因此创建 tag、Draft Release 和 update sync 都不得执行。若 job 缺失或结论不符，不下载/使用镜像；保留 run URL、ID 和日志供复核。
+
+只下载与本次 run SHA 完全匹配的独立 artifact 到一个全新目录；不要复用旧下载目录：
+
+```powershell
+$ArtifactName = "pabl-fb-sm8750-nubia-np05j-$ExpectedSha-UNVERIFIED_TRIAL"
+$ArtifactDir = Join-Path $PWD "np05j-trial-$RunId"
+if (Test-Path -LiteralPath $ArtifactDir) { throw 'Choose a new empty artifact directory' }
+gh run download $RunId --name $ArtifactName --dir $ArtifactDir
+if ($LASTEXITCODE -ne 0) { throw 'Expected UNVERIFIED_TRIAL artifact is missing' }
+$Markers = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'UNVERIFIED_TRIAL.txt')
+if ($Markers.Count -ne 1) { throw 'Expected exactly one trial marker' }
+$TrialDir = $Markers[0].DirectoryName
+$Images = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter 'PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img')
+$Archives = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter '*_intermediates.zip')
+if ($Images.Count -ne 1 -or $Archives.Count -ne 1) { throw 'Unexpected trial artifact contents' }
+if (@(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'update.json').Count -ne 0 -or
+    @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'pabl_ota_bridge.zip').Count -ne 0) {
+    throw 'Unexpected release/update or OTA module file in trial artifact'
+}
+$Meta = Get-Content -LiteralPath (Join-Path $TrialDir 'BUILD_META.env') -Raw
+foreach ($Required in @('BUILD_STATUS=UNVERIFIED_TRIAL','BUILD_READY=0',
+    'STRICT_IMAGE_VERIFICATION=SKIPPED','RELEASE_ELIGIBLE=0')) {
+    if ($Meta -notmatch [regex]::Escape($Required)) { throw "Missing metadata: $Required" }
+}
+Get-Content -LiteralPath (Join-Path $TrialDir 'UNVERIFIED_TRIAL.txt')
+Get-FileHash -LiteralPath $Images[0].FullName -Algorithm SHA256
+```
+
+使用 Python 标准库复核 artifact 的 `SHA256SUMS.txt`，并确认 intermediates 中的 `build_meta.json` 仍明确标为未验证、保留 `build_ready=false`、跳过严格 verifier，且记录正确的 PCD / E4C 候选与两个 FDF omission：
+
+```powershell
+@'
+import hashlib, json, pathlib, sys, zipfile
+root = pathlib.Path(sys.argv[1])
+checked = set()
+for line in (root / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+    expected, name = line.split("  ", 1)
+    path = root / name
+    if path.resolve().parent != root.resolve() or name in checked or not path.is_file():
+        raise SystemExit(f"SHA-256 mismatch or missing file: {name}")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected:
+        raise SystemExit(f"SHA-256 mismatch or missing file: {name}")
+    checked.add(name)
+images = list(root.glob("PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img"))
+archives = list(root.glob("*_intermediates.zip"))
+if len(images) != 1 or len(archives) != 1:
+    raise SystemExit("Expected one marked trial image and one intermediates ZIP")
+if not {"UNVERIFIED_TRIAL.txt", images[0].name, archives[0].name}.issubset(checked):
+    raise SystemExit("SHA256SUMS does not cover the marker, trial image, and intermediates ZIP")
+with zipfile.ZipFile(sys.argv[2]) as archive:
+    names = set(archive.namelist())
+    meta = json.loads(archive.read("build_meta.json"))
+assert "verification_report.json" not in names
+assert meta["artifact_status"] == "UNVERIFIED_TRIAL"
+assert meta["build_ready"] is False
+assert meta["strict_image_verification"] == "SKIPPED"
+assert meta["release_eligible"] is False
+assert meta["trial_system_memory_size_candidate"] == "0x300000000"
+assert meta["trial_uefi_fd_candidate"] == {
+    "base": "0xE4C00000", "size": "0x00400000",
+    "end_exclusive": "0xE5000000", "status": "UNVERIFIED_TRIAL"
+}
+assert meta["omitted_fdf_members"] == ["NP05J DSDT.aml", "NP05J Linux firmware DTB"]
+print("SHA256SUMS and UNVERIFIED_TRIAL metadata OK")
+'@ | python - $TrialDir $Archives[0].FullName
+if ($LASTEXITCODE -ne 0) { throw 'Artifact checksum/metadata check failed; reject and isolate it' }
+```
+
+仅当 run、job、artifact 名称、SHA-256 清单、marker 与 metadata 全部通过，才可将该产物归档为未验证试验输入；这不是镜像安全性或启动成功的证明。任何一项失败、artifact 缺失/多出、出现 `update.json` 或 OTA module ZIP，立即标记拒收并隔离 artifact、保留 run 日志；不得创建 Release、同步 `update.json`、启动或刷写该镜像。设备侧仅适用 [NP05J 适配记录](adaptation/nubia-np05j.md) 中的试跑边界。
