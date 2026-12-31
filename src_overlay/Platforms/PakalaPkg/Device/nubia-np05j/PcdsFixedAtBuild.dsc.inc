@@ -2,6 +2,8 @@
   # Same-slot _b display readback: hactive=2400, vactive=1504.
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferWidth|2400
   gAndromedaPkgTokenSpaceGuid.PcdMipiFrameBufferHeight|1504
+  # Device product identifier; replaces the shared Pakala default.
+  gAndromedaPkgTokenSpaceGuid.PcdABLProduct|"np05j"
 
   # DRAFT_UNVERIFIED / TODO: PcdSystemMemorySize is intentionally unset; the
   # static XBL partitions do not establish total RAM or the ABL handoff map.
