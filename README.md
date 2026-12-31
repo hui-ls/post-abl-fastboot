@@ -63,6 +63,7 @@
 - [联想（Lenovo）设备适配速查](docs/adaptation/lenovo.md)：涵盖已验证的 TB522FU 与 TB710FU 等机型的能力开关差异、联想 DXE 补丁经验与 OTA 布局说明。
 - [小米（Xiaomi）设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）、Redmi K90（`annibale`）、Redmi Turbo 4 Pro（`onyx`）与 Xiaomi 12S（`mayfly`）的硬件规格、内存隔离、Post-ABL DXE 补丁与试机清单。
 - [努比亚 NP05J 读回基线、移植草案与回退核对](docs/adaptation/nubia-np05j.md)：记录非官方 `_b` 槽读回基线、`DRAFT_UNVERIFIED / TODO` 证据门禁，以及刷前/9008 回退核对单；当前不是可构建机型。
+- [NP05J 阻塞与输入桩归档（2026-12-31）](docs/adaptation/np05j-blockers-2026-12-31.md)：记录标准 DSDT/FDT 空桩路径、预检变化及仍未闭环的内存、DTB、DXE、OEM 证据。
 - [平台底层适配参考](docs/platform-adaptation.md)：高通平台通用硬件内存布局、帧缓冲日志以及多硅片抽象框架说明。
 
 ## 快速开始
