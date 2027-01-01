@@ -14,13 +14,17 @@ Actions #12 / `abc587e` 的 DXE_TRIAL 实机发生指令取址异常；随后已
 
 [Actions #23](https://github.com/hui-ls/post-abl-fastboot/actions/runs/53138595688) / `aafc215` 实机记录（设备所有者回报）：到达 `4/4 before CoreDispatcher` 后触发 EL1 Synchronous Exception（`ESR=0x86000006`、`ELR=0`、`FAR=0`、`CTX SP=0xA764C880`）；约 30 秒后 warm reset，进入 ZTE MemoryDump Mode。DXE 栈残留 `+753C`、`+75EC`、`+76E8`、`+958C`、`+20A90`、`+20B70` 仅作记录。该次镜像 SHA-256 为 `cfe08b3d43a0e4e9516b5410cc1c6281fe76027dca10c826087dc72c034be0f4`。
 
-下一轮保留四个进度标记，在 `CoreDispatcher` 的 `CoreStartImage` 调用前后分别覆盖最近的 START 和 DONE。正常调度不逐驱动输出。DXE Core 的异常处理器接管 EL1 异常后，在最小寄存器报告后输出一条 `LAST=START(n=… guid=… base=… entry=… sp=…) DONE(n=… status=… sp=…)`。`guid` 是固件卷文件 GUID，`base` 和 `entry` 来自加载器（不可获取时为 0）；`sp` 是包装函数在调用前、返回后读取的栈指针。`n=0` 表示该类记录尚未写入；START 的 `n` 大于 DONE 表示最近一次调用尚未记录返回，GUID 只用来缩小排查范围。两个相同的非零 `n` 表示该次调用已返回，`status` 保留原始 `EFI_STATUS`。驱动内部自行发起的 `StartImage` 不单独计数。
+[Actions #24](https://github.com/hui-ls/post-abl-fastboot/actions/runs/53142672601) / `e1b9567` 实机记录（设备所有者回报）：四个进度点均到达，`LAST` 的 START 和 DONE 均为 `n=0`。`HW ESR=0x86000006`、`CTX ESR=0x86000006`、`CTX SP=0x00000000A764C880`、`HANDLER SP=0x0000000000FAC390`，约 5 秒后 warm reset。异常发生在首条 START 发布前；现有 `LAST` 无法区分尚未进入调度器、队列处理途中，还是已经进入加载器包装函数但尚未发布 START。
 
-本轮关掉 HOB 列表和 PrePi/DXE 栈扫描，保留 `DXE_TRIAL` 标识、原有 `getvar`、PrePi 交接标记，以及 `ELR`、`ESR`、`FAR`、`HANDLER SP`、`LR` 和 `CTX SP`。一般异常的 warm reset 停留改回 5 秒。记录仅依赖运行时字段，无需 map 或 `.debug`。
+下一轮在 `CoreDispatcher` 中覆盖记录四步：`DISP_ENTER`（函数体的首条操作）、`QUEUE_CHECK`（开始检查已排程队列）、`QUEUE_READY`（队列非空，进入处理循环）、`PRE_START_IMAGE`（调用驱动前，尚未读取调用参数）。正常调度不打印这些步骤；EL1 异常时输出 `DISP_LAST=…`，`NONE` 表示还没有发布任何一步。
+
+原有 `LAST=START(n=… guid=… base=… entry=… sp=…) DONE(n=… status=… sp=…)` 继续记录最近一次驱动调用。`guid` 是固件卷文件 GUID，`base` 和 `entry` 来自加载器（不可获取时为 0）；`sp` 是调用前或返回后的栈指针。`n=0` 表示该类记录尚未发布。START 的 `n` 大于 DONE 表示最近一次调用尚未记录返回；同一非零 `n` 表示调用已返回，`status` 保留原始 `EFI_STATUS`。驱动内部自行发起的 `StartImage` 不单独计数。
+
+保留 `DXE_TRIAL` 标识、原有 `getvar`、PrePi 交接标记、`ELR`、`ESR`、`FAR`、`HANDLER SP`、`LR`、`CTX SP` 和一般异常后的 5 秒 warm reset 停留。记录无需 map 或 `.debug`。
 
 分阶段记录实际观察：
 
-1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core (FV=…)` 和 `NP05J DXE_TRIAL: DXE base=… entry=… stack=…`。记录 `DxeMain` 入口、向量安装、内存就绪、`CoreDispatcher` 调用前的四个进度点。若发生异常，记录最后可见的进度点、寄存器和整条 `LAST=`。
+1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core (FV=…)` 和 `NP05J DXE_TRIAL: DXE base=… entry=… stack=…`。记录 `DxeMain` 入口、向量安装、内存就绪、`CoreDispatcher` 调用前的四个进度点。若发生异常，记录最后可见的进度点、寄存器以及整条 `DISP_LAST=` 和 `LAST=`。
 2. 屏幕出现 PABL-FB Fastboot 菜单，音量键能移动选中项。触控没有 NP05J 映射证据，不作为本轮通过条件。
 3. USB 枚举为 Fastboot（预期 VID:PID `18D1:D00D`）；同一序列号的 `getvar pabl-fb-device` 返回 `sm8750/nubia-np05j`，`getvar pabl-fb-trial` 返回 `DXE_TRIAL`。USB 命令仅接受 `getvar`；菜单仅允许导航和查看只读面板。闭源 DXE 的运行时副作用仍未验证。
 

@@ -13,7 +13,8 @@ MEMORY_CALL = "  CoreInitializeMemoryServices (&HobStart);\n"
 VECTOR_CALL = "  InitializeCpuExceptionHandlers (HobStart);\n"
 DISPATCH_CALL = "  CoreDispatcher ();\n"
 SUCCESS_RETURN = "  return EFI_SUCCESS;\n"
-START_IMAGE = "  Status = CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n"
+QUEUE_LOOP = "  while (!IsListEmpty (&mScheduledQueue)) {\n"
+START_IMAGE = "    Status = CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n"
 
 DXE_MAIN = """#include "DxeMain.h"
 
@@ -49,10 +50,13 @@ EFI_STATUS
 EFIAPI
 CoreDispatcher (VOID)
 {
-  EFI_STATUS Status;
-  EFI_CORE_DRIVER_ENTRY *DriverEntry = GetNextDriver ();
+  EFI_STATUS Status = EFI_NOT_FOUND;
+  EFI_CORE_DRIVER_ENTRY *DriverEntry;
 
-  Status = CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);
+  while (!IsListEmpty (&mScheduledQueue)) {
+    DriverEntry = GetNextDriver ();
+    Status = CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);
+  }
   return Status;
 }
 """
@@ -88,6 +92,10 @@ INF = """[Packages]
 
 def marker(label: str) -> str:
     return f'  NP05J_DXE_TRIAL_MARK ("{label}");\n'
+
+
+def dispatch_step(name: str, indent: str = "  ") -> str:
+    return f"{indent}Np05jDxeTrialRecordDispatchStep (Np05jDxeTrialDisp{name});\n"
 
 
 class AnchorTests(unittest.TestCase):
@@ -138,27 +146,31 @@ class AnchorTests(unittest.TestCase):
         with self.assertRaisesRegex(progress.AnchorError, "success return is not a standalone statement"):
             progress.mark_memory_ready(source, Path("Gcd.c"))
 
-    def test_wraps_only_the_dispatcher_image_call_expression(self):
+    def test_dispatcher_steps_surround_the_queue_and_preserve_the_image_call_expression(self):
         other_call = (
             "\nEFI_STATUS\nOtherFunction (EFI_HANDLE Handle)\n{\n"
             "  return CoreStartImage (Handle, NULL, NULL);\n}\n"
         )
         variants = (
             START_IMAGE,
-            "  Status = CoreStartImage (\n      DriverEntry /* file */ -> ImageHandle,\n      NULL,\n      NULL\n      );\n",
-            "  if (DriverEntry != NULL)\n    (VOID)CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n",
+            "    Status = CoreStartImage (\n      DriverEntry /* file */ -> ImageHandle,\n      NULL,\n      NULL\n      );\n",
+            "    if (DriverEntry != NULL)\n      (VOID)CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n",
         )
         for variant in variants:
             with self.subTest(variant=variant):
                 source = DISPATCHER.replace(START_IMAGE, variant) + other_call
                 patched = progress.mark_dispatcher(source, Path("Dispatcher.c"))
                 before, call = variant.split("CoreStartImage", 1)
-                expected = before + "NP05J_DXE_TRIAL_DISPATCH_IMAGE (DriverEntry)" + call[call.index(";"):]
-                self.assertEqual(patched, progress.DISPATCH_TRACE + DISPATCHER.replace(START_IMAGE, expected) + other_call)
+                wrapped = before + "NP05J_DXE_TRIAL_DISPATCH_IMAGE (DriverEntry)" + call[call.index(";"):]
+                expected = DISPATCHER.replace(START_IMAGE, wrapped).replace("{\n", "{\n" + dispatch_step("Enter"), 1)
+                expected = expected.replace(
+                    QUEUE_LOOP, dispatch_step("QueueCheck") + QUEUE_LOOP + dispatch_step("QueueReady", "    "),
+                )
+                self.assertEqual(patched, progress.DISPATCH_TRACE + expected + other_call)
 
     def test_dispatcher_anchor_requires_an_unambiguous_real_call(self):
         cases = (
-            ('  // CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n', 0),
+            ("    // CoreStartImage (DriverEntry->ImageHandle, NULL, NULL);\n", 0),
             (START_IMAGE + START_IMAGE, 2),
             (START_IMAGE.replace("NULL, NULL", "&ExitDataSize, &ExitData"), 0),
         )
@@ -168,7 +180,35 @@ class AnchorTests(unittest.TestCase):
                 with self.assertRaisesRegex(progress.AnchorError, f"Dispatcher.c: .*anchor, found {count}") as error:
                     progress.mark_dispatcher(source, Path("Dispatcher.c"))
                 if count == 2:
-                    self.assertIn("candidate lines: 10, 11", str(error.exception))
+                    self.assertIn("candidate lines: 12, 13", str(error.exception))
+
+    def test_dispatcher_requires_a_standalone_scheduled_queue_loop(self):
+        for replacement, message in (
+            ("  while (!IsListEmpty (&OtherQueue)) {\n", "expected one source anchor, found 0"),
+            ("  if (DriverEntry)\n" + QUEUE_LOOP, "queue loop is not a standalone statement"),
+        ):
+            with self.subTest(replacement=replacement):
+                with self.assertRaisesRegex(progress.AnchorError, message):
+                    progress.mark_dispatcher(DISPATCHER.replace(QUEUE_LOOP, replacement), Path("Dispatcher.c"))
+
+    def test_dispatcher_rejects_a_start_image_call_outside_the_queue(self):
+        source = DISPATCHER.replace(START_IMAGE, "").replace("  return Status;", START_IMAGE + "  return Status;")
+        with self.assertRaisesRegex(progress.AnchorError, "CoreStartImage is outside the scheduled queue loop"):
+            progress.mark_dispatcher(source, Path("Dispatcher.c"))
+
+    def test_dispatcher_rejects_anchors_that_the_preprocessor_can_skip(self):
+        for anchor, label in (
+            ('#include "DxeMain.h"\n', "diagnostic preamble"),
+            (DISPATCHER[DISPATCHER.index("EFI_STATUS\nEFIAPI"):], "DISP_ENTER"),
+            (DISPATCHER[DISPATCHER.index(QUEUE_LOOP):DISPATCHER.index("  return Status;")], "QUEUE_CHECK/QUEUE_READY"),
+            (START_IMAGE, "PRE_START_IMAGE"),
+        ):
+            with self.subTest(label=label):
+                disabled = DISPATCHER.replace(anchor, f"#if 0\n{anchor}#endif\n")
+                with self.assertRaisesRegex(
+                    progress.AnchorError, rf"Dispatcher\.c:\d+: {label} anchor is inside a preprocessor conditional",
+                ):
+                    progress.mark_dispatcher(disabled, Path("Dispatcher.c"))
 
     def test_start_image_wrapper_preserves_call_and_status(self):
         patched = progress.mark_image_start(IMAGE, Path("Image.c"))
@@ -187,7 +227,8 @@ class WrapperTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.workspace = Path(temp.name)
-        core = self.workspace / "MU_BASECORE/MdeModulePkg/Core/Dxe"
+        self.basecore = self.workspace / "MU_BASECORE"
+        core = self.basecore / "MdeModulePkg/Core/Dxe"
         self.main_file = core / "DxeMain/DxeMain.c"
         self.gcd_file = core / "Gcd/Gcd.c"
         self.dispatcher_file = core / "Dispatcher/Dispatcher.c"
@@ -201,6 +242,24 @@ class WrapperTests(unittest.TestCase):
         self.dispatcher_file.write_bytes(DISPATCHER.replace("\n", "\r\n").encode())
         self.image_file.write_bytes(IMAGE.encode())
         self.inf_file.write_bytes(INF.encode())
+        self.git(self.workspace, "init", "-q", "--template=")
+        self.git(self.basecore, "init", "-q", "--template=")
+        self.pin_dispatcher()
+
+    def git(self, repo: Path, *args: str) -> str:
+        return subprocess.check_output(
+            ["git", "-c", "user.name=DXE_TRIAL test fixture", "-c", "user.email=tests@users.noreply.github.com",
+             "-c", "commit.gpgSign=false", "-c", "core.autocrlf=false",
+             "-c", f"core.hooksPath={self.workspace / 'no-hooks'}", *args],
+            cwd=repo, text=True,
+        ).strip()
+
+    def pin_dispatcher(self):
+        self.git(self.basecore, "add", "--", self.dispatcher_file.relative_to(self.basecore).as_posix())
+        self.git(self.basecore, "commit", "-qm", "Dispatcher fixture")
+        self.pinned_revision = self.git(self.basecore, "rev-parse", "HEAD")
+        self.git(self.workspace, "update-index", "--add", "--cacheinfo", f"160000,{self.pinned_revision},MU_BASECORE")
+        self.git(self.workspace, "commit", "-qm", "Lock MU_BASECORE fixture")
 
     def run_wrapper(self, fallback: str | None = None, *, build_status: int = 0):
         env = os.environ.copy()
@@ -292,6 +351,9 @@ raise SystemExit(int(sys.argv[1]))
                 self.assertIn("  DefaultExceptionHandlerLib\n", result.stdout)
                 self.assertIn("Status = NP05J_DXE_TRIAL_DISPATCH_IMAGE (DriverEntry);", result.stdout)
                 self.assertIn("Np05jDxeTrialRecordDone (Number, Status, Sp);", result.stdout)
+                self.assertIn(
+                    f"DXE_TRIAL: staged {self.dispatcher_file} from MU_BASECORE@{self.pinned_revision}", result.stdout,
+                )
                 self.assertEqual(result.stderr, "")
 
     def test_fallback_does_not_hide_unrelated_anchor_errors(self):
@@ -309,25 +371,49 @@ raise SystemExit(int(sys.argv[1]))
         self.assertIn("already contains DXE_TRIAL markers", result.stderr)
         self.assertNotIn("BUILD INVOKED", result.stdout)
 
-    def test_dispatcher_and_image_anchors_must_pass_before_staging(self):
-        for path, source, name in (
-            (self.dispatcher_file, DISPATCHER.replace(START_IMAGE, ""), "CoreDispatcher driver CoreStartImage"),
-            (self.image_file, IMAGE.replace("CoreStartImage (", "OtherStartImage ("), "CoreStartImage"),
-        ):
-            with self.subTest(path=path):
-                original = path.read_bytes()
-                path.write_bytes(source.encode())
-                result = self.run_wrapper("1")
-                path.write_bytes(original)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(f"{path}: {name}: expected one source anchor, found 0", result.stderr)
-                self.assertNotIn("BUILD INVOKED", result.stdout)
+    def test_dispatcher_anchor_must_pass_even_with_memory_fallback(self):
+        self.dispatcher_file.write_bytes(DISPATCHER.replace(START_IMAGE, "").encode())
+        self.pin_dispatcher()
+        result = self.run_wrapper("1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            f"{self.dispatcher_file}: CoreDispatcher driver CoreStartImage: expected one source anchor, found 0",
+            result.stderr,
+        )
+        self.assertNotIn("BUILD INVOKED", result.stdout)
+
+    def test_image_anchor_must_pass_even_with_memory_fallback(self):
+        self.image_file.write_bytes(IMAGE.replace("CoreStartImage (", "OtherStartImage (").encode())
+        result = self.run_wrapper("1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{self.image_file}: CoreStartImage: expected one source anchor, found 0", result.stderr)
+        self.assertNotIn("BUILD INVOKED", result.stdout)
+
+    def test_dispatcher_requires_the_locked_submodule_revision(self):
+        self.git(self.basecore, "commit", "--allow-empty", "-qm", "Different checkout")
+        actual = self.git(self.basecore, "rev-parse", "HEAD")
+        result = self.run_wrapper("1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(
+            f"{self.dispatcher_file}: MU_BASECORE HEAD {actual} does not match locked {self.pinned_revision}",
+            result.stderr,
+        )
+        self.assertNotIn("BUILD INVOKED", result.stdout)
+
+    def test_dispatcher_requires_the_locked_source_contents(self):
+        self.dispatcher_file.write_bytes(self.dispatcher_file.read_bytes() + b"\r\n// Local edit\r\n")
+        result = self.run_wrapper()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{self.dispatcher_file}: working copy differs from locked MU_BASECORE@{self.pinned_revision}",
+                      result.stderr)
+        self.assertNotIn("BUILD INVOKED", result.stdout)
 
     def test_mock_build_failure_is_propagated(self):
         self.main_file.write_bytes(DXE_MAIN.replace(MEMORY_CALL, "").encode())
         result = self.run_wrapper("1", build_status=17)
         self.assertEqual(result.returncode, 17)
         self.assertIn("BUILD INVOKED", result.stdout)
+        self.assertIn(dispatch_step("QueueCheck") + QUEUE_LOOP, result.stdout)
 
     def test_rejects_an_invalid_fallback_value(self):
         result = self.run_wrapper("yes")
@@ -337,7 +423,7 @@ raise SystemExit(int(sys.argv[1]))
 
 
 class SnapshotTests(unittest.TestCase):
-    def test_exception_sees_only_the_last_published_start_and_done(self):
+    def test_exception_sees_only_the_last_published_dispatch_step_and_image_records(self):
         compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if compiler is None:
             self.skipTest("A host C compiler is required for the snapshot test")
@@ -345,6 +431,13 @@ class SnapshotTests(unittest.TestCase):
         handler = (
             root / "src_overlay/Platforms/AndromedaPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c"
         ).read_text(encoding="utf-8")
+        header = (
+            root / "src_overlay/Platforms/AndromedaPkg/Include/Library/Np05jDxeTrialDiagnostics.h"
+        ).read_text(encoding="utf-8").replace("#include <Uefi.h>\n", "")
+        dispatcher = progress.mark_dispatcher(
+            DISPATCHER.replace("Status = EFI_NOT_FOUND", "Status = InitialStatus ()"), Path("Dispatcher.c"),
+        )
+        dispatcher = "\n".join(line for line in dispatcher.splitlines() if not line.startswith("#include "))
         # Run the real recorder and formatter on the host, without EL register reads.
         records = handler.split("#ifdef PABL_NP05J_DXE_TRIAL\ntypedef", 1)[1]
         records = "typedef" + records.split("STATIC\nVOID\nReportTrialException", 1)[0]
@@ -358,15 +451,22 @@ class SnapshotTests(unittest.TestCase):
 #define VOID void
 #define IN
 #define EFIAPI
+#define ARRAY_SIZE(Array) (sizeof(Array) / sizeof((Array)[0]))
+#define EFI_NOT_FOUND 14
+typedef char CHAR8;
 typedef uint64_t UINT64;
 typedef uint32_t UINT32;
 typedef UINT64 UINTN;
 typedef UINTN EFI_STATUS;
+typedef void *EFI_HANDLE;
 typedef struct { unsigned char Data[16]; } EFI_GUID;
 
+""" + header + r"""
 static UINT64 Expected[7];
 static unsigned char ExpectedGuid;
 static unsigned Printed;
+static unsigned DispatchPrinted;
+static const char *ExpectedDispatch;
 static void (*BeforePublish)(void);
 
 static void MemoryFence (void) {
@@ -378,10 +478,16 @@ static void MemoryFence (void) {
 }
 
 static void ExcPrint (const char *Format, ...) {
-  assert(strncmp(Format, "[DXE_TRIAL] LAST=", 17) == 0);
   assert(strchr(Format, '\n') == Format + strlen(Format) - 1);
   va_list Args;
   va_start(Args, Format);
+  if (strcmp(Format, "[DXE_TRIAL] DISP_LAST=%a\n") == 0) {
+    assert(strcmp(va_arg(Args, const char *), ExpectedDispatch) == 0);
+    va_end(Args);
+    ++DispatchPrinted;
+    return;
+  }
+  assert(strncmp(Format, "[DXE_TRIAL] LAST=", 17) == 0);
   assert(va_arg(Args, UINT64) == Expected[0]);
   const EFI_GUID *Guid = va_arg(Args, const EFI_GUID *);
   assert(Guid->Data[15] == ExpectedGuid);
@@ -392,7 +498,58 @@ static void ExcPrint (const char *Format, ...) {
   ++Printed;
 }
 """ + records + r"""
+typedef struct {
+  EFI_HANDLE ImageHandle;
+  EFI_GUID FileName;
+} EFI_CORE_DRIVER_ENTRY;
+static EFI_CORE_DRIVER_ENTRY Driver = { &Driver, {{0}} };
+static unsigned mScheduledQueue;
+
+static EFI_STATUS InitialStatus (void) {
+  assert(gNp05jDxeTrialDispatchStep == Np05jDxeTrialDispEnter);
+  return EFI_NOT_FOUND;
+}
+
+static int IsListEmpty (const unsigned *Queued) {
+  if (*Queued != 0) {
+    assert(gNp05jDxeTrialDispatchStep == Np05jDxeTrialDispQueueCheck);
+  }
+  return *Queued == 0;
+}
+
+static EFI_CORE_DRIVER_ENTRY *GetNextDriver (void) {
+  assert(gNp05jDxeTrialDispatchStep == Np05jDxeTrialDispQueueReady);
+  mScheduledQueue = 0;
+  return &Driver;
+}
+
+EFI_STATUS Np05jDxeTrialStartImage (EFI_HANDLE Handle, const EFI_GUID *Guid) {
+  assert(gNp05jDxeTrialDispatchStep == Np05jDxeTrialDispPreStartImage);
+  assert(Handle == Driver.ImageHandle && Guid == &Driver.FileName);
+  return 0x8000000000000003ULL;
+}
+""" + dispatcher + r"""
+
 int main (void) {
+  ExpectedDispatch = "NONE";
+  ReportTrialLastDispatch ();
+
+  assert(CoreDispatcher () == EFI_NOT_FOUND);
+  assert(DispatchPrinted == 1);
+  ExpectedDispatch = "QUEUE_CHECK";
+  ReportTrialLastDispatch ();
+
+  mScheduledQueue = 1;
+  assert(CoreDispatcher () == 0x8000000000000003ULL);
+  assert(DispatchPrinted == 2);
+  ExpectedDispatch = "PRE_START_IMAGE";
+  ReportTrialLastDispatch ();
+
+  gNp05jDxeTrialDispatchStep = UINT32_MAX;
+  ExpectedDispatch = "UNKNOWN";
+  ReportTrialLastDispatch ();
+  assert(DispatchPrinted == 4);
+
   EFI_GUID Guid = {{0}};
   Guid.Data[15] = 42;
   ReportTrialLastImage ();
@@ -440,8 +597,14 @@ int main (void) {
 """
         with TemporaryDirectory() as temp:
             executable = Path(temp) / ("snapshots.exe" if os.name == "nt" else "snapshots")
+            disabled = subprocess.run(
+                [compiler, "-E", "-x", "c", "-"], input=fixture, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(disabled.returncode, 0)
+            self.assertIn("Dispatcher.c was staged, but PABL_NP05J_DXE_TRIAL is not defined", disabled.stderr)
             build = subprocess.run(
-                [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-x", "c", "-", "-o", str(executable)],
+                [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-DPABL_NP05J_DXE_TRIAL",
+                 "-x", "c", "-", "-o", str(executable)],
                 input=fixture, capture_output=True, text=True, check=False,
             )
             self.assertEqual(build.returncode, 0, build.stderr)

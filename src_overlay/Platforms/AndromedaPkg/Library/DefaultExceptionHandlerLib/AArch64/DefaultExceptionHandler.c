@@ -277,6 +277,8 @@ STATIC TRIAL_IMAGE_DONE   mTrialDone[2];
 STATIC volatile UINT32   mTrialStartSlot;
 STATIC volatile UINT32   mTrialDoneSlot;
 
+volatile UINT32  gNp05jDxeTrialDispatchStep;
+
 UINT64
 EFIAPI
 Np05jDxeTrialRecordStart (
@@ -319,6 +321,25 @@ Np05jDxeTrialRecordDone (
   Done->Sp     = Sp;
   MemoryFence ();
   mTrialDoneSlot = Next;
+}
+
+STATIC
+VOID
+ReportTrialLastDispatch (
+  VOID
+  )
+{
+  STATIC CONST CHAR8  *CONST StepNames[] = {
+    [Np05jDxeTrialDispNone]          = "NONE",
+    [Np05jDxeTrialDispEnter]         = "DISP_ENTER",
+    [Np05jDxeTrialDispQueueCheck]    = "QUEUE_CHECK",
+    [Np05jDxeTrialDispQueueReady]    = "QUEUE_READY",
+    [Np05jDxeTrialDispPreStartImage] = "PRE_START_IMAGE"
+  };
+  UINT32  Step;
+
+  Step = gNp05jDxeTrialDispatchStep;
+  ExcPrint ("[DXE_TRIAL] DISP_LAST=%a\n", (Step < ARRAY_SIZE (StepNames)) ? StepNames[Step] : "UNKNOWN");
 }
 
 STATIC
@@ -387,6 +408,7 @@ ReportTrialException (
   ExcPrint ("CTX ELR=%016lx ESR=%08lx FAR=%016lx\n", Regs->ELR, Regs->ESR, Regs->FAR);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx LR=%016lx\n", Regs->SP, HandlerSp, Regs->LR);
   if (CurrentEl == 4) {
+    ReportTrialLastDispatch ();
     ReportTrialLastImage ();
   }
   DescribeExceptionSyndrome (Esr);

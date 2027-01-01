@@ -509,6 +509,9 @@ build_cmd=(python3 "${CFG_PLATFORM_BUILD}" "TARGET=${BUILD_TARGET}" "TARGET_DEVI
 if [ "${PABL_NP05J_UNVERIFIED_TRIAL:-0}" = "1" ]; then
     python3 "${SCRIPT_DIR}/np05j_dxe_trial_progress.py" "${build_cmd[@]}"
 else
+    if [ "${TARGET_DEVICE}" = "nubia-np05j" ]; then
+        echo "DXE_TRIAL: Dispatcher.c injection skipped: PABL_NP05J_UNVERIFIED_TRIAL=${PABL_NP05J_UNVERIFIED_TRIAL:-0} (requires 1)."
+    fi
     "${build_cmd[@]}"
 fi
 mkdir -p "Build/${CFG_PACKAGE}"
