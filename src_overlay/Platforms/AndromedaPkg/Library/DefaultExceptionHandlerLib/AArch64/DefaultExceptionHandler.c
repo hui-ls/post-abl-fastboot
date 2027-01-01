@@ -308,8 +308,13 @@ DefaultExceptionHandler (
   UINTN                       ImageBase;
   UINTN                       PeCoffSizeOfHeader;
   UINT64                      FpAddr;
+  UINT64                      Elr;
+  UINT64                      StackPointer;
   UINTN                       FrameIdx;
   INT32                       Offset;
+#ifdef PABL_NP05J_DXE_TRIAL
+  BOOLEAN                     DumpedStack = FALSE;
+#endif
 
   ArmDisableInterrupts ();
   ArmDisableAsynchronousAbort ();
@@ -340,30 +345,35 @@ DefaultExceptionHandler (
             ? gExceptionTypeString[ExceptionType]
             : "Unknown";
 
-  ExcPrint ("\n\n%a Exception at 0x%016lx\n", ExcName, Regs->ELR);
+  Elr          = Regs->ELR;
+  StackPointer = Regs->SP;
+#ifdef PABL_NP05J_DXE_TRIAL
+  ExcPrint ("\n[DXE_TRIAL] DXE exception context\n");
+#endif
+  ExcPrint ("\n\n%a Exception at 0x%016lx\n", ExcName, Elr);
 
-  Pdb = GetImageName ((UINTN)Regs->ELR, &ImageBase, &PeCoffSizeOfHeader);
+  Pdb = (Elr != 0) ? GetImageName ((UINTN)Elr, &ImageBase, &PeCoffSizeOfHeader) : NULL;
   if (Pdb != NULL) {
     ExcPrint (
       "PC 0x%012lx (0x%012lx+0x%08x) [ 0] %a\n",
-      Regs->ELR,
+      Elr,
       (UINT64)ImageBase,
-      (UINT32)(Regs->ELR - ImageBase),
+      (UINT32)(Elr - ImageBase),
       BaseName (Pdb)
       );
   } else {
-    ExcPrint ("PC 0x%012lx\n", Regs->ELR);
+    ExcPrint ("PC 0x%012lx\n", Elr);
   }
 
   ExcPrint (
     "SP 0x%016lx  FP 0x%016lx  LR 0x%016lx\n",
-    Regs->SP,
+    StackPointer,
     Regs->FP,
     Regs->LR
     );
   ExcPrint (
     "ELR 0x%016lx  SPSR 0x%08lx  ESR 0x%08lx  FAR 0x%016lx\n",
-    Regs->ELR,
+    Elr,
     Regs->SPSR,
     Regs->ESR,
     Regs->FAR
@@ -427,7 +437,7 @@ DefaultExceptionHandler (
 
   ExcPrint ("\nStack dump:\n");
   for (Offset = -64; Offset < 192; Offset += 32) {
-    UINT64  Addr = Regs->SP + (UINT64)(INT64)Offset;
+    UINT64  Addr = StackPointer + (UINT64)(INT64)Offset;
     if (!IsSafeRamPointer (Addr, 32ULL)) {
       continue;
     }
@@ -440,7 +450,15 @@ DefaultExceptionHandler (
       ((CONST UINT64 *)(UINTN)Addr)[2],
       ((CONST UINT64 *)(UINTN)Addr)[3]
       );
+#ifdef PABL_NP05J_DXE_TRIAL
+    DumpedStack = TRUE;
+#endif
   }
+#ifdef PABL_NP05J_DXE_TRIAL
+  if (!DumpedStack) {
+    ExcPrint ("[DXE_TRIAL] No stack rows in configured RAM near saved SP 0x%016lx\n", StackPointer);
+  }
+#endif
 
   {
     ARM_MEMORY_REGION_DESCRIPTOR_EX  *MemMap = GetPlatformMemoryMap ();

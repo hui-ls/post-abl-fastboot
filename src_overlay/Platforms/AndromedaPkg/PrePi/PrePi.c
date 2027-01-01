@@ -89,6 +89,92 @@ WriteTrialMessage (
 }
 
 STATIC
+EFI_STATUS
+CheckTrialMmu (
+  VOID
+  )
+{
+  UINT64  CurrentEl;
+  UINT64  Sctlr;
+  UINT64  Ttbr0;
+  UINT64  Tcr;
+  UINT64  Vbar;
+  CHAR8   Buffer[160];
+  UINTN   Length;
+
+  __asm__ __volatile__ ("mrs %0, CurrentEL" : "=r" (CurrentEl));
+  if (CurrentEl == 4) {
+    __asm__ __volatile__ (
+      "mrs %0, sctlr_el1\n\tmrs %1, ttbr0_el1\n\tmrs %2, tcr_el1\n\tmrs %3, vbar_el1"
+      : "=r" (Sctlr), "=r" (Ttbr0), "=r" (Tcr), "=r" (Vbar)
+      );
+  } else if (CurrentEl == 8) {
+    __asm__ __volatile__ (
+      "mrs %0, sctlr_el2\n\tmrs %1, ttbr0_el2\n\tmrs %2, tcr_el2\n\tmrs %3, vbar_el2"
+      : "=r" (Sctlr), "=r" (Ttbr0), "=r" (Tcr), "=r" (Vbar)
+      );
+  } else {
+    return EFI_UNSUPPORTED;
+  }
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: EL%u SCTLR=0x%lx TTBR0=0x%lx TCR=0x%lx VBAR=0x%lx\r\n",
+             (UINT32)(CurrentEl >> 2), Sctlr, Ttbr0, Tcr, Vbar
+             );
+  WriteTrialMessage (Buffer, Length);
+
+  // MemoryPeim can report success even if the upstream MMU setup failed.
+  return (Sctlr & BIT0) != 0 ? EFI_SUCCESS : EFI_DEVICE_ERROR;
+}
+
+STATIC
+EFI_STATUS
+CheckTrialTranslation (
+  IN CONST CHAR8  *Region,
+  IN UINT64       Address,
+  IN BOOLEAN      WriteAccess
+  )
+{
+  CONST UINT64 PageMask = 0x000FFFFFFFFFF000ULL;
+  UINT64       Par;
+  UINT64       CurrentEl;
+  CHAR8        Buffer[128];
+  UINTN        Length;
+
+  // AT reports the active data translation without accessing the page.
+  // A successful read translation alone does not check execute permission.
+  __asm__ __volatile__ ("mrs %0, CurrentEL" : "=r" (CurrentEl));
+  if (CurrentEl == 4) {
+    if (WriteAccess) {
+      __asm__ __volatile__ ("at s1e1w, %0" :: "r" (Address) : "memory");
+    } else {
+      __asm__ __volatile__ ("at s1e1r, %0" :: "r" (Address) : "memory");
+    }
+  } else if (CurrentEl == 8) {
+    if (WriteAccess) {
+      __asm__ __volatile__ ("at s1e2w, %0" :: "r" (Address) : "memory");
+    } else {
+      __asm__ __volatile__ ("at s1e2r, %0" :: "r" (Address) : "memory");
+    }
+  } else {
+    return EFI_UNSUPPORTED;
+  }
+  __asm__ __volatile__ ("isb\n\tmrs %0, par_el1" : "=r" (Par) :: "memory");
+  if (((Par & BIT0) == 0) && ((Par & PageMask) == (Address & PageMask))) {
+    return EFI_SUCCESS;
+  }
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: %a translation failed (VA=0x%lx PAR=0x%lx)\r\n",
+             Region, Address, Par
+             );
+  WriteTrialMessage (Buffer, Length);
+  return EFI_NO_MAPPING;
+}
+
+STATIC
 VOID
 StopTrialHandoff (
   IN CONST CHAR8 *Stage,
@@ -114,6 +200,17 @@ EnterTrialDxeCore (
   )
 {
   typedef VOID (EFIAPI *DXE_ENTRY)(VOID *HobStart);
+  CHAR8  Buffer[100];
+  UINTN  Length;
+  UINT64 StackPointer;
+
+  __asm__ __volatile__ ("mov %0, sp" : "=r" (StackPointer));
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: switched stack (SP=0x%lx)\r\n",
+             StackPointer
+             );
+  WriteTrialMessage (Buffer, Length);
 
   ((DXE_ENTRY)(UINTN)Entry)(HobList);
   StopTrialHandoff ("DXE Core returned", EFI_DEVICE_ERROR);
@@ -136,6 +233,10 @@ StartTrialDxeCore (
   EFI_PHYSICAL_ADDRESS ImageBase = 0;
   EFI_PHYSICAL_ADDRESS Entry = 0;
   UINT64               ImageSize = 0;
+  UINT64               FvBase;
+  UINT64               FvEnd;
+  UINT64               ImageEnd;
+  UINTN                StackTop;
   CHAR8                Buffer[160];
   UINTN                Length;
 
@@ -171,13 +272,27 @@ StartTrialDxeCore (
       (VolumeInfo.FvSize > StackBase - (UINTN)Volume)) {
     return EFI_COMPROMISED_DATA;
   }
+  FvBase = (UINTN)Volume;
+  FvEnd  = FvBase + VolumeInfo.FvSize;
 
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
              "NP05J DXE_TRIAL: loading DXE core (FV=0x%lx)\r\n",
-             (UINT64)(UINTN)Volume
+             FvBase
              );
   WriteTrialMessage (Buffer, Length);
+
+  // PrePi allocates image pages downwards from the PHIT free-memory top.
+  // Do not run the loader if its allocation could overwrite the live FV.
+  if (HobList->EfiFreeMemoryTop > FvBase) {
+    Length = AsciiSPrint (
+               Buffer, sizeof (Buffer),
+               "NP05J DXE_TRIAL: free memory top 0x%lx is above FV base 0x%lx\r\n",
+               HobList->EfiFreeMemoryTop, FvBase
+               );
+    WriteTrialMessage (Buffer, Length);
+    return EFI_COMPROMISED_DATA;
+  }
 
   Status = FfsGetFileInfo (File, &FileInfo);
   if (EFI_ERROR (Status)) {
@@ -196,6 +311,26 @@ StartTrialDxeCore (
       (Entry - ImageBase >= ImageSize) || ((Entry & 3U) != 0)) {
     return EFI_COMPROMISED_DATA;
   }
+  ImageEnd = ImageBase + ImageSize;
+  if ((ImageBase < FvEnd) && (FvBase < ImageEnd)) {
+    Length = AsciiSPrint (
+               Buffer, sizeof (Buffer),
+               "NP05J DXE_TRIAL: FV [0x%lx,0x%lx) overlaps DXE [0x%lx,0x%lx)\r\n",
+               FvBase, FvEnd, ImageBase, ImageEnd
+               );
+    WriteTrialMessage (Buffer, Length);
+    return EFI_COMPROMISED_DATA;
+  }
+
+  StackTop = StackBase + StackSize - CPU_STACK_ALIGNMENT;
+  Status = CheckTrialTranslation ("DXE entry read", Entry, FALSE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = CheckTrialTranslation ("DXE stack write", StackTop, TRUE);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
   BuildModuleHob (&FileInfo.FileName, ImageBase, EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (ImageSize)), Entry);
 
   Length = AsciiSPrint (
@@ -206,12 +341,13 @@ StartTrialDxeCore (
   WriteTrialMessage (Buffer, Length);
 
   // Use the stack already reserved at the top of the heap and advertised
-  // by BuildStackHob. The SEC stack is elsewhere (PcdPrePiStackBase).
+  // by BuildStackHob. LoadPeCoffImage has already synchronized the relocated
+  // code; keep the active MMU, caches and SEC vectors for the DXE takeover.
   SwitchStack (
     EnterTrialDxeCore,
     HobList,
     (VOID *)(UINTN)Entry,
-    (VOID *)(StackBase + StackSize - CPU_STACK_ALIGNMENT)
+    (VOID *)StackTop
     );
   return EFI_DEVICE_ERROR;
 }
@@ -350,6 +486,10 @@ PrePiMain (
   WriteTrialMessage (Buffer, CharCount);
   if (EFI_ERROR (Status)) {
     StopTrialHandoff ("MemoryPeim", Status);
+  }
+  Status = CheckTrialMmu ();
+  if (EFI_ERROR (Status)) {
+    StopTrialHandoff ("PrePi MMU", Status);
   }
 #endif
   ASSERT_EFI_ERROR (Status);
