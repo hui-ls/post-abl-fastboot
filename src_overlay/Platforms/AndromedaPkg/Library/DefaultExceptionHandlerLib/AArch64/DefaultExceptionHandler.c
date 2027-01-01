@@ -252,7 +252,7 @@ BaseName (
 
 #ifdef PABL_NP05J_DXE_TRIAL
 STATIC
-VOID
+UINT64
 ReportTrialTranslation (
   IN CONST CHAR8  *Region,
   IN UINT64       Address,
@@ -275,7 +275,37 @@ ReportTrialTranslation (
     : "=&r" (Par) : "r" (SavedPar) : "memory"
     );
 
-  ExcPrint ("AT %a %a VA=%016lx PAR=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+  ExcPrint ("AT %a %a VA=%016lx PAR_EL1=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+  return Par;
+}
+
+STATIC
+VOID
+DumpTrialStackTop (
+  VOID
+  )
+{
+  CONST UINT64  DumpBase = 0xC3BFFEC0ULL;
+  CONST UINT64  DumpEnd  = 0xC3C00000ULL;
+  CONST UINT64  PageMask = 0x0000FFFFFFFFF000ULL;
+  UINT64        Address;
+  UINT64        Par;
+  UINT64        Word0;
+  UINT64        Word1;
+
+  // The entire dump is in one 4 KiB stack page. Do not read through an
+  // alias or after an unsuccessful AT; TTBR0 itself is a physical address.
+  Par = ReportTrialTranslation ("stack dump page", DumpBase, FALSE);
+  if (((Par & BIT0) != 0) || ((Par & PageMask) != (DumpBase & PageMask))) {
+    ExcPrint ("Stack top dump skipped: page has no identity read translation\n");
+    return;
+  }
+
+  for (Address = DumpBase; Address < DumpEnd; Address += 2 * sizeof (UINT64)) {
+    Word0 = *(CONST volatile UINT64 *)(UINTN)Address;
+    Word1 = *(CONST volatile UINT64 *)(UINTN)(Address + sizeof (UINT64));
+    ExcPrint ("Stack top VA=%016lx: %016lx %016lx\n", Address, Word0, Word1);
+  }
 }
 
 STATIC
@@ -288,6 +318,7 @@ ReportTrialException (
   UINT64  CurrentEl;
   UINT64  HandlerSp;
   UINT64  StackSelect;
+  UINT64  LiveSpEl0;
   UINT64  Elr;
   UINT64  Spsr;
   UINT64  Esr;
@@ -296,13 +327,18 @@ ReportTrialException (
   UINT64  Ttbr0;
   UINT64  Tcr;
   UINT64  Sctlr;
+  UINT64  RootBase;
 
-  // Capture the hardware record before logging. The C handler SP is distinct
-  // from the interrupted SP saved by the vector entry.
+  // Capture live C-handler state before logging. If SP_EL0 is selected,
+  // the value from MOV SP is its live value; do not use MRS SP_EL0 then.
   __asm__ __volatile__ (
     "mrs %0, CurrentEL\n\tmov %1, sp\n\tmrs %2, SPSel"
     : "=r" (CurrentEl), "=r" (HandlerSp), "=r" (StackSelect)
     );
+  LiveSpEl0 = HandlerSp;
+  if (((CurrentEl == 4) || (CurrentEl == 8)) && (StackSelect != 0)) {
+    __asm__ __volatile__ ("mrs %0, sp_el0" : "=r" (LiveSpEl0));
+  }
   if (CurrentEl == 4) {
     __asm__ __volatile__ (
       "mrs %0, elr_el1\n\tmrs %1, spsr_el1\n\tmrs %2, esr_el1\n\tmrs %3, far_el1\n\t"
@@ -333,8 +369,12 @@ ReportTrialException (
   ExcPrint ("HW  TCR=%016lx SCTLR=%016lx\n", Tcr, Sctlr);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
   ExcPrint ("CTX FRAME=%016lx HANDLER SPSel=%u\n", (UINT64)(UINTN)Regs, (UINT32)StackSelect);
+  ExcPrint (
+    "SP sources: CTX=frame SP slot; HANDLER=C live SP; SP_EL0(live,%a)=%016lx\n",
+    (StackSelect == 0) ? "mov sp" : "mrs", LiveSpEl0
+    );
   ExcPrint ("CTX LR=%016lx FP=%016lx\n", Regs->LR, Regs->FP);
-  ExcPrint ("CTX X0=%016lx X1=%016lx\n", Regs->X0, Regs->X1);
+  ExcPrint ("CTX X0=%016lx X1=%016lx (saved X1 slot @%016lx)\n", Regs->X0, Regs->X1, (UINT64)(UINTN)&Regs->X1);
   ExcPrint ("CTX X2=%016lx X3=%016lx\n", Regs->X2, Regs->X3);
   ExcPrint ("CTX X16=%016lx X17=%016lx\n", Regs->X16, Regs->X17);
   DescribeExceptionSyndrome (Esr);
@@ -355,7 +395,15 @@ ReportTrialException (
   if (((Tcr & (BIT59 | BIT15 | BIT14)) == 0) && (((Tcr >> 32) & 7U) <= 5U)) {
     // In the 4 KiB, up-to-48-bit PA regime, remove the ASID and CnP.
     // This probes the root's numeric address as a VA; the walker uses its PA.
-    ReportTrialTranslation ("TTBR0 base as VA", Ttbr0 & 0x0000FFFFFFFFFFFEULL, FALSE);
+    RootBase = Ttbr0 & 0x0000FFFFFFFFFFFEULL;
+    if ((RootBase >= 0xC3BC0000ULL) && (RootBase < 0xC3C00000ULL)) {
+      ExcPrint ("WARNING TTBR0 root PA=%016lx lies in the trial stack reservation\n", RootBase);
+    }
+    ReportTrialTranslation ("TTBR0 base as VA", RootBase, FALSE);
+
+    if ((Regs->SP >= 0xC3BC0000ULL) && (Regs->SP <= 0xC3C00000ULL)) {
+      DumpTrialStackTop ();
+    }
   }
 }
 #endif

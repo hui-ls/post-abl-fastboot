@@ -77,7 +77,7 @@ GetPlatformPpi (
 STATIC
 VOID
 WriteTrialMessage (
-  IN CHAR8 *Message,
+  IN CONST CHAR8 *Message,
   IN UINTN Length
   )
 {
@@ -86,6 +86,125 @@ WriteTrialMessage (
 #else
   SerialPortWrite ((UINT8 *)Message, Length);
 #endif
+}
+
+STATIC
+BOOLEAN
+TrialRangeOverlapsStack (
+  IN UINT64  Base,
+  IN UINT64  Size,
+  IN UINT64  StackBase,
+  IN UINT64  StackSize
+  )
+{
+  if ((Size == 0) || (Base >= StackBase + StackSize)) {
+    return FALSE;
+  }
+
+  return (Base >= StackBase) || (Size > StackBase - Base);
+}
+
+STATIC
+VOID
+ReportTrialHobs (
+  IN CONST EFI_HOB_HANDOFF_INFO_TABLE  *HobList,
+  IN UINTN                           StackBase,
+  IN UINTN                           StackSize
+  )
+{
+  CONST EFI_HOB_GENERIC_HEADER     *Header;
+  CONST EFI_HOB_MEMORY_ALLOCATION  *Allocation;
+  CONST CHAR8                      *Note;
+  UINTN                           Cursor;
+  UINTN                           Last;
+  UINTN                           Length;
+  CHAR8                           Buffer[192];
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: PHIT @%016lx type=%04x length=%04x reserved=%08x version=%08x boot=%08x\r\n",
+             (UINT64)(UINTN)HobList, HobList->Header.HobType, HobList->Header.HobLength,
+             HobList->Header.Reserved, HobList->Version, HobList->BootMode
+             );
+  WriteTrialMessage (Buffer, Length);
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: PHIT mem=[%016lx,%016lx) free=[%016lx,%016lx) endOfHobList=%016lx%a\r\n",
+             HobList->EfiMemoryBottom, HobList->EfiMemoryTop, HobList->EfiFreeMemoryBottom,
+             HobList->EfiFreeMemoryTop, HobList->EfiEndOfHobList,
+             (HobList->EfiFreeMemoryTop > StackBase) ? " WARNING free top above stack base" : ""
+             );
+  WriteTrialMessage (Buffer, Length);
+
+  Cursor = (UINTN)HobList;
+  Last   = (UINTN)HobList->EfiEndOfHobList;
+  if ((Last < Cursor) || ((Last & 7U) != 0) || (StackBase < sizeof (*Header)) ||
+      (Last > StackBase - sizeof (*Header)) ||
+      (HobList->EfiFreeMemoryBottom < Last + sizeof (*Header))) {
+    STATIC CONST CHAR8  Message[] = "NP05J DXE_TRIAL: HOB walk skipped: invalid bounds\r\n";
+
+    WriteTrialMessage (Message, sizeof (Message) - 1);
+    return;
+  }
+
+  while (Cursor < Last) {
+    Header = (CONST EFI_HOB_GENERIC_HEADER *)Cursor;
+    if ((Last - Cursor < sizeof (*Header)) || (Header->HobLength < sizeof (*Header)) ||
+        ((Header->HobLength & 7U) != 0) || (Header->HobLength > Last - Cursor) ||
+        (Header->HobType == EFI_HOB_TYPE_END_OF_HOB_LIST)) {
+      Length = AsciiSPrint (Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: invalid HOB at %016lx\r\n", (UINT64)Cursor);
+      WriteTrialMessage (Buffer, Length);
+      return;
+    }
+
+    if ((Header->HobType == EFI_HOB_TYPE_MEMORY_ALLOCATION) && (Header->HobLength >= sizeof (*Allocation))) {
+      Allocation = (CONST EFI_HOB_MEMORY_ALLOCATION *)Header;
+      Note = "";
+      if (CompareGuid (&Allocation->AllocDescriptor.Name, &gEfiHobMemoryAllocStackGuid) &&
+          (Allocation->AllocDescriptor.MemoryBaseAddress == StackBase) &&
+          (Allocation->AllocDescriptor.MemoryLength == StackSize)) {
+        Note = " (Stack HOB)";
+      } else if (TrialRangeOverlapsStack (Allocation->AllocDescriptor.MemoryBaseAddress,
+                                         Allocation->AllocDescriptor.MemoryLength, StackBase, StackSize)) {
+        Note = " WARNING overlaps stack";
+      }
+      Length = AsciiSPrint (
+                 Buffer, sizeof (Buffer),
+                 "NP05J DXE_TRIAL: alloc HOB @%016lx name=%g base=%016lx len=%016lx type=%u%a\r\n",
+                 (UINT64)Cursor, &Allocation->AllocDescriptor.Name, Allocation->AllocDescriptor.MemoryBaseAddress,
+                 Allocation->AllocDescriptor.MemoryLength, Allocation->AllocDescriptor.MemoryType, Note
+                 );
+      WriteTrialMessage (Buffer, Length);
+      if ((Header->HobLength >= sizeof (EFI_HOB_MEMORY_ALLOCATION_MODULE)) &&
+          CompareGuid (&Allocation->AllocDescriptor.Name, &gEfiHobMemoryAllocModuleGuid)) {
+        CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  *Module = (CONST EFI_HOB_MEMORY_ALLOCATION_MODULE *)Header;
+
+        Length = AsciiSPrint (
+                   Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: module=%g entry=%016lx\r\n",
+                   &Module->ModuleName, Module->EntryPoint
+                   );
+        WriteTrialMessage (Buffer, Length);
+      }
+    } else if ((Header->HobType == EFI_HOB_TYPE_FV) && (Header->HobLength >= sizeof (EFI_HOB_FIRMWARE_VOLUME))) {
+      CONST EFI_HOB_FIRMWARE_VOLUME  *Fv = (CONST EFI_HOB_FIRMWARE_VOLUME *)Header;
+
+      Length = AsciiSPrint (
+                 Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: FV HOB @%016lx base=%016lx len=%016lx%a\r\n",
+                 (UINT64)Cursor, Fv->BaseAddress, Fv->Length,
+                 TrialRangeOverlapsStack (Fv->BaseAddress, Fv->Length, StackBase, StackSize)
+                   ? " WARNING overlaps stack" : ""
+                 );
+      WriteTrialMessage (Buffer, Length);
+    }
+
+    Cursor += Header->HobLength;
+  }
+
+  Header = (CONST EFI_HOB_GENERIC_HEADER *)Last;
+  if ((Header->HobType != EFI_HOB_TYPE_END_OF_HOB_LIST) || (Header->HobLength != sizeof (*Header))) {
+    Length = AsciiSPrint (Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: invalid end HOB at %016lx\r\n", (UINT64)Last);
+    WriteTrialMessage (Buffer, Length);
+  }
 }
 
 STATIC
@@ -167,7 +286,7 @@ CheckTrialTranslation (
 
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
-             "NP05J DXE_TRIAL: %a translation failed (VA=0x%lx PAR=0x%lx)\r\n",
+             "NP05J DXE_TRIAL: %a translation failed (VA=%016lx PAR_EL1=%016lx)\r\n",
              Region, Address, Par
              );
   WriteTrialMessage (Buffer, Length);
@@ -254,6 +373,7 @@ StartTrialDxeCore (
   UINT64               FvBase;
   UINT64               FvEnd;
   UINT64               ImageEnd;
+  UINT64               FreeTopBefore;
   UINTN                StackTop;
   CHAR8                Buffer[160];
   UINTN                Length;
@@ -268,7 +388,14 @@ StartTrialDxeCore (
       (((EFI_FIRMWARE_VOLUME_HEADER *)Volume)->FvLength != FixedPcdGet32 (PcdFvSize))) {
     return EFI_COMPROMISED_DATA;
   }
+  FreeTopBefore = HobList->EfiFreeMemoryTop;
   Status = DecompressFirstFv ();
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: DecompressFirstFv %r free top before=%016lx after=%016lx\r\n",
+             Status, FreeTopBefore, HobList->EfiFreeMemoryTop
+             );
+  WriteTrialMessage (Buffer, Length);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -320,7 +447,21 @@ StartTrialDxeCore (
   if (EFI_ERROR (Status)) {
     return Status;
   }
+  FreeTopBefore = HobList->EfiFreeMemoryTop;
   Status = LoadPeCoffImage (PeImage, &ImageBase, &ImageSize, &Entry);
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: LoadPeCoffImage %r PE source=%016lx result=%016lx len=%016lx%a\r\n",
+             Status, (UINT64)(UINTN)PeImage, ImageBase, ImageSize,
+             !EFI_ERROR (Status) && TrialRangeOverlapsStack (ImageBase, ImageSize, StackBase, StackSize)
+               ? " WARNING overlaps stack" : ""
+             );
+  WriteTrialMessage (Buffer, Length);
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: LoadPeCoffImage free top before=%016lx after=%016lx\r\n",
+             FreeTopBefore, HobList->EfiFreeMemoryTop
+             );
+  WriteTrialMessage (Buffer, Length);
   if (EFI_ERROR (Status)) {
     return Status;
   }
@@ -373,6 +514,8 @@ StartTrialDxeCore (
              );
   WriteTrialMessage (Buffer, Length);
 
+  ReportTrialHobs (HobList, StackBase, StackSize);
+
   // Use the stack already reserved at the top of the heap and advertised
   // by BuildStackHob. LoadPeCoffImage has already synchronized the relocated
   // code; keep the active MMU, caches and SEC vectors for the DXE takeover.
@@ -419,6 +562,11 @@ PrePiMain (
   ARM_MEMORY_REGION_DESCRIPTOR_EX DxeHeap;
   ARM_MEMORY_REGION_DESCRIPTOR_EX UefiStack;
   ARM_MEMORY_REGION_DESCRIPTOR_EX UefiFd;
+#ifdef PABL_NP05J_DXE_TRIAL
+  UINT64  TrialCurrentEl;
+  UINT64  TrialTtbrBefore;
+  UINT64  TrialTtbrAfter;
+#endif
 
   Status = LocateMemoryMapAreaByName("DXE Heap", &DxeHeap);
   ASSERT_EFI_ERROR (Status);
@@ -509,8 +657,23 @@ PrePiMain (
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: enter MemoryPeim (base=0x%lx size=0x%lx)\n", (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize));
   }
+#ifdef PABL_NP05J_DXE_TRIAL
+  __asm__ __volatile__ ("mrs %0, CurrentEL" : "=r" (TrialCurrentEl));
+  if (TrialCurrentEl == 4) {
+    __asm__ __volatile__ ("mrs %0, ttbr0_el1" : "=r" (TrialTtbrBefore) :: "memory");
+  }
+#endif
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
 #ifdef PABL_NP05J_DXE_TRIAL
+  if (TrialCurrentEl == 4) {
+    __asm__ __volatile__ ("mrs %0, ttbr0_el1" : "=r" (TrialTtbrAfter) :: "memory");
+    CharCount = AsciiSPrint (
+                  Buffer, sizeof (Buffer),
+                  "NP05J DXE_TRIAL: MemoryPeim TTBR0_EL1 before=%016lx after=%016lx\r\n",
+                  TrialTtbrBefore, TrialTtbrAfter
+                  );
+    WriteTrialMessage (Buffer, CharCount);
+  }
   CharCount = AsciiSPrint (
                 Buffer, sizeof (Buffer),
                 "NP05J DXE_TRIAL: MemoryPeim=%r\r\n",
@@ -595,6 +758,7 @@ PrePiMain (
   ProcessLibraryConstructorList ();
 #ifdef PABL_NP05J_DXE_TRIAL
   Status = StartTrialDxeCore (HobList, StacksBase, StacksSize);
+  ReportTrialHobs (HobList, StacksBase, StacksSize);
   StopTrialHandoff ("DXE handoff", Status);
 #endif
 /////////////////////////////////////////////
