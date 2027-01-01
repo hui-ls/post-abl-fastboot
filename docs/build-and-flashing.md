@@ -235,7 +235,7 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 
 ### NP05J DXE_TRIAL 手动 dispatch 与验收
 
-打包器核对 DXE 交接标记、BootShim 和内嵌 FD 一致性。触发前先确认远端 `np05j-exp-e4c-trial` 指向已审核的 DXE 提交，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`。
+打包器核对 DXE 交接和入口日志标记、BootShim、内嵌 FD 一致性，以及内层 `DxeCore` 的 AArch64 PE32+ 入口是否落在有文件字节的可执行节。触发前先确认远端 `np05j-exp-e4c-trial` 指向已审核的 DXE 提交，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`。
 
 触发前逐项确认：
 

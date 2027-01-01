@@ -21,6 +21,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import device_config  # noqa: E402
 FIXED_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 NP05J_DXE_HANDOFF_MARKER = b"NP05J DXE_TRIAL: loading DXE core"
+NP05J_DXE_ENTRY_MARKER = b"NP05J DXE_TRIAL: DXE base="
 UNVERIFIED_TRIAL_NOTICE = (
     "DXE_TRIAL (UNVERIFIED_TRIAL)\n"
     "NP05J-only exploratory build. The NP05J DSDT.aml, Linux firmware DTB and RamPartitionDxe FDF members were omitted; "
@@ -246,16 +247,18 @@ def main(argv: list[str] | None = None) -> int:
                 f"(metadata=0x{recorded_size:X}, argument=0x{trial_system_memory_size:X})"
             )
 
-        # Reject earlier PrePi-only artifacts even if their files were renamed.
-        from verify_rebuilt_images import check_bootshim, extract_inner_fv, parse_bootimg
+        # Reject artifacts built without the checked DXE handoff.
+        from verify_rebuilt_images import check_bootshim, check_dxe_core_entry, extract_inner_fv, parse_bootimg
 
         fd_name = Path(cfg["bootimg"]["intermediate_fd_name"])
         fd_path = interm_dir / f"{fd_name.stem}_DXE_TRIAL{fd_name.suffix}"
         if not fd_path.is_file():
             raise SystemExit(f"ERROR: Missing NP05J trial FD: {fd_path}")
         fd_bytes = fd_path.read_bytes()
-        if len(fd_bytes) != 0x00400000 or NP05J_DXE_HANDOFF_MARKER not in fd_bytes:
-            raise SystemExit("ERROR: NP05J trial FD has the wrong size or lacks the DXE handoff marker; rebuild it")
+        if len(fd_bytes) != 0x00400000 or any(
+            marker not in fd_bytes for marker in (NP05J_DXE_HANDOFF_MARKER, NP05J_DXE_ENTRY_MARKER)
+        ):
+            raise SystemExit("ERROR: NP05J trial FD has the wrong size or lacks checked DXE handoff markers; rebuild it")
         boot = parse_bootimg(v4_img)
         if boot["header_version"] != 4 or boot["payload"][0x70:] != fd_bytes:
             raise SystemExit("ERROR: Expected a v4 image containing the matching DXE_TRIAL FD")
@@ -268,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
         }
         if missing := required - modules.keys():
             raise SystemExit(f"ERROR: DXE_TRIAL FD is missing: {', '.join(sorted(missing))}")
+        entry_rva = check_dxe_core_entry(modules["DxeCore"])
+        print(f"DXE_TRIAL: AArch64 DXE Core entry RVA = 0x{entry_rva:X} (executable section)")
         if {"RamPartitionDxe", "FirmwareDeviceTree"} & modules.keys() or any(
             section["type"] == 0x19 and section["data"].startswith(b"DSDT")
             for section in modules["AcpiTables"]["sections"]

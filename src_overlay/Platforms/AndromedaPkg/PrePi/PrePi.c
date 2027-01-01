@@ -73,6 +73,150 @@ GetPlatformPpi (
   return EFI_NOT_FOUND;
 }
 
+#ifdef PABL_NP05J_DXE_TRIAL
+STATIC
+VOID
+WriteTrialMessage (
+  IN CHAR8 *Message,
+  IN UINTN Length
+  )
+{
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  SerialPortWriteCritical ((UINT8 *)Message, Length);
+#else
+  SerialPortWrite ((UINT8 *)Message, Length);
+#endif
+}
+
+STATIC
+VOID
+StopTrialHandoff (
+  IN CONST CHAR8 *Stage,
+  IN EFI_STATUS  Status
+  )
+{
+  CHAR8 Buffer[100];
+  UINTN Length;
+
+  Length = AsciiSPrint (Buffer, sizeof (Buffer), "NP05J DXE_TRIAL: %a failed: %r\r\n", Stage, Status);
+  WriteTrialMessage (Buffer, Length);
+  for (;;) {
+    CpuDeadLoop ();
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+EnterTrialDxeCore (
+  IN VOID *HobList,
+  IN VOID *Entry
+  )
+{
+  typedef VOID (EFIAPI *DXE_ENTRY)(VOID *HobStart);
+
+  ((DXE_ENTRY)(UINTN)Entry)(HobList);
+  StopTrialHandoff ("DXE Core returned", EFI_DEVICE_ERROR);
+}
+
+STATIC
+EFI_STATUS
+StartTrialDxeCore (
+  IN EFI_HOB_HANDOFF_INFO_TABLE *HobList,
+  IN UINTN                     StackBase,
+  IN UINTN                     StackSize
+  )
+{
+  EFI_STATUS           Status;
+  EFI_PEI_FV_HANDLE    Volume;
+  EFI_PEI_FILE_HANDLE  File;
+  EFI_FV_FILE_INFO     FileInfo;
+  EFI_FV_INFO          VolumeInfo;
+  VOID                 *PeImage;
+  EFI_PHYSICAL_ADDRESS ImageBase = 0;
+  EFI_PHYSICAL_ADDRESS Entry = 0;
+  UINT64               ImageSize = 0;
+  CHAR8                Buffer[160];
+  UINTN                Length;
+
+  // The first standard FV HOB describes the compact FD at E4C, not the
+  // decompressed FV or the relocated DXE Core entry.
+  Status = FfsFindNextVolume (0, &Volume);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (((UINTN)Volume != FixedPcdGet64 (PcdFvBaseAddress)) ||
+      (((EFI_FIRMWARE_VOLUME_HEADER *)Volume)->FvLength != FixedPcdGet32 (PcdFvSize))) {
+    return EFI_COMPROMISED_DATA;
+  }
+  Status = DecompressFirstFv ();
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = FfsAnyFvFindFirstFile (EFI_FV_FILETYPE_DXE_CORE, &Volume, &File);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if (((UINTN)Volume < HobList->EfiMemoryBottom) ||
+      ((UINTN)Volume >= StackBase) ||
+      (StackBase - (UINTN)Volume < sizeof (EFI_FIRMWARE_VOLUME_HEADER))) {
+    return EFI_COMPROMISED_DATA;
+  }
+  Status = FfsGetVolumeInfo (Volume, &VolumeInfo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if ((VolumeInfo.FvSize < sizeof (EFI_FIRMWARE_VOLUME_HEADER)) ||
+      (VolumeInfo.FvSize > StackBase - (UINTN)Volume)) {
+    return EFI_COMPROMISED_DATA;
+  }
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: loading DXE core (FV=0x%lx)\r\n",
+             (UINT64)(UINTN)Volume
+             );
+  WriteTrialMessage (Buffer, Length);
+
+  Status = FfsGetFileInfo (File, &FileInfo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = FfsFindSectionData (EFI_SECTION_PE32, File, &PeImage);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  Status = LoadPeCoffImage (PeImage, &ImageBase, &ImageSize, &Entry);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+  if ((ImageBase < HobList->EfiMemoryBottom) || (ImageBase >= StackBase) ||
+      (ImageSize > StackBase - ImageBase) || (Entry == 0) || (Entry < ImageBase) ||
+      (Entry - ImageBase >= ImageSize) || ((Entry & 3U) != 0)) {
+    return EFI_COMPROMISED_DATA;
+  }
+  BuildModuleHob (&FileInfo.FileName, ImageBase, EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (ImageSize)), Entry);
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: DXE base=0x%lx entry=0x%lx stack=0x%lx\r\n",
+             ImageBase, Entry, (UINT64)StackBase
+             );
+  WriteTrialMessage (Buffer, Length);
+
+  // Use the stack already reserved at the top of the heap and advertised
+  // by BuildStackHob. The SEC stack is elsewhere (PcdPrePiStackBase).
+  SwitchStack (
+    EnterTrialDxeCore,
+    HobList,
+    (VOID *)(UINTN)Entry,
+    (VOID *)(StackBase + StackSize - CPU_STACK_ALIGNMENT)
+    );
+  return EFI_DEVICE_ERROR;
+}
+#endif
+
 VOID
 PrePiMain (
   IN  UINT64  StartTimeStamp,
@@ -203,11 +347,10 @@ PrePiMain (
                 "NP05J DXE_TRIAL: MemoryPeim=%r\r\n",
                 Status
                 );
-#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
-  SerialPortWriteCritical ((UINT8 *)Buffer, CharCount);
-#else
-  SerialPortWrite ((UINT8 *)Buffer, CharCount);
-#endif
+  WriteTrialMessage (Buffer, CharCount);
+  if (EFI_ERROR (Status)) {
+    StopTrialHandoff ("MemoryPeim", Status);
+  }
 #endif
   ASSERT_EFI_ERROR (Status);
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
@@ -251,6 +394,11 @@ PrePiMain (
     DEBUG ((EFI_D_INFO, "PrePi: enter PlatformPeim\n"));
   }
   Status = PlatformPeim ();
+#ifdef PABL_NP05J_DXE_TRIAL
+  if (EFI_ERROR (Status)) {
+    StopTrialHandoff ("PlatformPeim", Status);
+  }
+#endif
   ASSERT_EFI_ERROR (Status);
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
     DEBUG ((EFI_D_INFO, "PrePi: PlatformPeim OK\n"));
@@ -272,6 +420,10 @@ PrePiMain (
 
   // SEC phase needs to run library constructors by hand.
   ProcessLibraryConstructorList ();
+#ifdef PABL_NP05J_DXE_TRIAL
+  Status = StartTrialDxeCore (HobList, StacksBase, StacksSize);
+  StopTrialHandoff ("DXE handoff", Status);
+#endif
 /////////////////////////////////////////////
 // Patch: call lk scheduler related function.
 //
@@ -301,11 +453,6 @@ PeiContinueBoot(VOID* ARGS)
   // Assume the FV that contains the SEC (our code) also contains a compressed FV.
   Status = DecompressFirstFv ();
   ASSERT_EFI_ERROR (Status);
-
-#if defined(PABL_NP05J_DXE_TRIAL) && defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
-  STATIC CHAR8 DxeMessage[] = "NP05J DXE_TRIAL: loading DXE core\r\n";
-  SerialPortWriteCritical ((UINT8 *)DxeMessage, sizeof (DxeMessage) - 1);
-#endif
 
   // Load the DXE Core and transfer control to it
   Status = LoadDxeCoreFromFv (NULL, 0);

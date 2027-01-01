@@ -189,6 +189,35 @@ def extract_inner_fv(fd_bytes: bytes) -> tuple[dict, dict, bytes]:
     return outer, inner, fv_sec["data"]
 
 
+def check_dxe_core_entry(file: dict) -> int:
+    """Verify the packaged AArch64 DXE Core entry has executable file bytes."""
+    images = [section["data"] for section in file["sections"] if section["type"] == 0x10]
+    assert file["type"] == 0x05 and len(images) == 1, "Expected one DXE Core PE32 section"
+    image = images[0]
+    assert len(image) >= 0x40 and image[:2] == b"MZ", "Missing DXE Core DOS header"
+    pe = struct.unpack_from("<I", image, 0x3C)[0]
+    assert pe + 24 <= len(image) and image[pe : pe + 4] == b"PE\0\0", "Invalid DXE Core PE header"
+    machine, count = struct.unpack_from("<HH", image, pe + 4)
+    optional_size = struct.unpack_from("<H", image, pe + 20)[0]
+    optional = pe + 24
+    table = optional + optional_size
+    assert machine == 0xAA64 and optional_size >= 64, "Expected AArch64 DXE Core"
+    assert table + 40 * count <= len(image), "Truncated DXE Core section table"
+    assert struct.unpack_from("<H", image, optional)[0] == 0x20B, "Expected PE32+ DXE Core"
+    entry = struct.unpack_from("<I", image, optional + 16)[0]
+    size = struct.unpack_from("<I", image, optional + 56)[0]
+    assert 0 < entry < size and entry % 4 == 0, "Invalid DXE Core entry RVA"
+
+    for offset in range(table, table + 40 * count, 40):
+        virtual_size, rva, raw_size, raw_offset = struct.unpack_from("<IIII", image, offset + 8)
+        flags = struct.unpack_from("<I", image, offset + 36)[0]
+        if flags & 0x20000000 and rva <= entry:
+            delta = entry - rva
+            if delta + 4 <= min(virtual_size, raw_size) and raw_offset + delta + 4 <= len(image):
+                return entry
+    raise AssertionError("DXE Core entry RVA is not backed by an executable section")
+
+
 def has_arm64_movz_imm16(pe: bytes, imm16: int) -> bool:
     target = 0x52800000 | ((imm16 & 0xFFFF) << 5)
     for off in range(0, len(pe) - 3, 4):

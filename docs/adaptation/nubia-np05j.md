@@ -10,9 +10,11 @@
 
 下一版使用同一 `unverified_trial` 构建输入，独立产出 `DXE_TRIAL` artifact，详见[云端验收](../build-and-flashing.md#np05j-dxe_trial-手动-dispatch-与验收)。保留旧包内存裁剪和 `2400×1504` 显示配置。为保持保留区边界，`RamPartitionDxe` 本轮不调度；FV HOB 地址跟随 NP05J 的 `PcdFvBaseAddress`。保留 NP05J 基线中的 `DisplayDxe`、`ButtonsDxe`、`UsbPwrCtrlDxe`、`UsbfnDwc3Dxe`、`UsbConfigDxe` 和 `NubiaBoardDxe`，不移植其他机型的触控或 GPIO 映射。
 
+Actions #12 / `abc587e` 的 DXE_TRIAL 实机发生指令取址异常；随后已恢复原厂 `boot_b` 并正常启动（设备所有者记录）。#12 的内嵌 FD 与独立 FD 一致，`DxeCore` 的 AArch64 PE32+ 入口 RVA 为 `0x1244`。旧 PrePi 声明堆顶为 DXE 栈，却用 SEC 的当前栈跳转。后续试验改为在校验内层 FV 和实际入口后，切换到已保留的堆顶栈。运行时异常的具体来源尚未定位：当前记录中的 PC 和 ELR 不一致，缺少完整寄存器和加载地址。
+
 分阶段记录实际观察：
 
-1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core`。第二行表示将加载 DXE Core，尚不表示 DXE 已启动。
+1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core (FV=…)` 和 `NP05J DXE_TRIAL: DXE base=… entry=… stack=…`。最后一行确认加载与入口检查完成、即将切换栈；菜单出现才证明已执行到后续 DXE/BDS。若失败，保留最后一行及完整 PC、ELR、FAR、SP、LR 和回溯。
 2. 屏幕出现 PABL-FB Fastboot 菜单，音量键能移动选中项。触控没有 NP05J 映射证据，不作为本轮通过条件。
 3. USB 枚举为 Fastboot（预期 VID:PID `18D1:D00D`）；同一序列号的 `getvar pabl-fb-device` 返回 `sm8750/nubia-np05j`，`getvar pabl-fb-trial` 返回 `DXE_TRIAL`。USB 命令仅接受 `getvar`；菜单仅允许导航和查看只读面板。闭源 DXE 的运行时副作用仍未验证。
 
