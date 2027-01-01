@@ -24,11 +24,24 @@ Actions #12 / `abc587e` 的 DXE_TRIAL 实机发生指令取址异常；随后已
 
 分阶段记录实际观察：
 
-1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core (FV=…)` 和 `NP05J DXE_TRIAL: DXE base=… entry=… stack=…`。记录 `DxeMain` 入口、向量安装、内存就绪、`CoreDispatcher` 调用前的四个进度点。若发生异常，记录最后可见的进度点、寄存器以及整条 `DISP_LAST=` 和 `LAST=`。
+1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core (FV=…)` 和 `NP05J DXE_TRIAL: DXE base=… entry=… stack=…`。记录 `DxeMain` 入口、向量安装、内存就绪、`CoreDispatcher` 调用前的四个进度点。若发生异常，记录最后可见的进度点及下方的单屏快照。
 2. 屏幕出现 PABL-FB Fastboot 菜单，音量键能移动选中项。触控没有 NP05J 映射证据，不作为本轮通过条件。
 3. USB 枚举为 Fastboot（预期 VID:PID `18D1:D00D`）；同一序列号的 `getvar pabl-fb-device` 返回 `sm8750/nubia-np05j`，`getvar pabl-fb-trial` 返回 `DXE_TRIAL`。USB 命令仅接受 `getvar`；菜单仅允许导航和查看只读面板。闭源 DXE 的运行时副作用仍未验证。
 
 任一阶段缺失时记录最后可见信号；`build_ready=false`，不将云端构建成功视为实机验证。
+
+#### 单屏异常快照
+
+黄色快照从现有底部三分之一的首行开始。`2400×1504` 下，该区可容纳 200 列、21 行；快照含复位提示最多 20 行、最宽 167 列，最后一次换行留一行余量。START/DONE 分两行，最长单次输出为 229 字节（不含终止 NUL），低于 `ExcPrint` 的 256 字节缓冲区。DXE 库初始化时从加载器 HOB 缓存本轮 `DXE_CORE` 和 `STACK_HOB`，异常里不再查 HOB。只有状态槽归属 DxeCore 时才显示其 `DISP_LAST` 和 START/DONE；其他情况显示 `DISP_LAST=UNAVAILABLE`。
+
+`STACK=128 DXE` / `STACK=128 OLD` 从 `CTX SP` 取 128 字节。要求 SP 以 16 字节对齐、整个窗口落在同一可信栈区间，且 EL1 的 Stage 1 读探测确认每个覆盖页为恒等映射的正常回写内存。否则显示 `STACK=UNAVAILABLE`，寄存器仍完整输出。每行 `+00` / `+20` / `+40` / `+60` 按地址递增显示 32 字节，8 字节分组便于按小端解码。
+
+录像核对：
+
+1. 连续录下交接基址、最后一个进度点和复位前的整屏。记录试验 IMG 的 SHA-256；仅以同一次重启前编号相同的 `SNAP=… BEGIN` / `SNAP=… END` 为完整快照。
+2. 用 `CTX` 的 `SPSR` 和 `SP` 对比预期栈 HOB `[0xC3BC0000, 0xC3C00000)` 与旧栈 `[0xA760D000, 0xA764D000)`；`HANDLER SP` 单独记录。结合 `VBAR`、本轮 `DXE_CORE` 和 `DISP_SLOT` 核对报告与状态槽的归属。
+3. 对照 `X29`、`X30` 与栈中按小端解码的返回地址候选。使用当轮 IMG 的最终 PE 重算调用点和返回点，再加同次加载基址；落在代码段的栈值只作线索。
+4. 若仍缺同次页表，标注“页表未定性”并封存录像、IMG 哈希和快照。下一步（须单独授权）：回刷原厂 `boot_b`（LUN4）后封存试验。
 
 草案基线固定为 `np05j-exp-e4c @ 1257f4c5b0145aa8d7335302ffd467c30918fd3d`。以下是按 `lenovo-tb522.json` 的声明式区块整理的审阅清单，不代表 NP05J 已具备构建或试机条件。所有未完成项均标为 `DRAFT_UNVERIFIED / TODO`；不从 TB522 填入机型专属地址、PCD、OEM 能力或 DXE 补丁值。
 

@@ -11,6 +11,11 @@
 
 #include <Uefi.h>
 #ifdef PABL_NP05J_DXE_TRIAL
+#include <Pi/PiBootMode.h>
+#include <Pi/PiHob.h>
+#include <Guid/MemoryAllocationHob.h>
+#include <Library/BaseMemoryLib.h>
+#include <Library/HobLib.h>
 #include <Library/Np05jDxeTrialDiagnostics.h>
 #endif
 #include <Library/ArmGenericTimerCounterLib.h>
@@ -359,11 +364,181 @@ ReportTrialLastImage (
   Start = &mTrialStart[StartSlot];
   Done  = &mTrialDone[DoneSlot];
   ExcPrint (
-    "[DXE_TRIAL] LAST=START(n=%lu guid=%g base=%016lx entry=%016lx sp=%016lx) "
+    "[DXE_TRIAL] LAST=START(n=%lu guid=%g base=%016lx entry=%016lx sp=%016lx)\n"
     "DONE(n=%lu status=%016lx sp=%016lx)\n",
     Start->Number, &Start->FileGuid, Start->Base, Start->Entry, Start->Sp,
     Done->Number, Done->Status, Done->Sp
     );
+}
+
+#define TRIAL_STACK_BYTES       128U
+#define TRIAL_STACK_ROW_BYTES   32U
+#define TRIAL_PAR_PA_MASK       0x000FFFFFFFFFF000ULL
+
+STATIC_ASSERT (TRIAL_STACK_BYTES <= EFI_PAGE_SIZE, "Stack sample must span at most two pages");
+STATIC_ASSERT (TRIAL_STACK_BYTES % TRIAL_STACK_ROW_BYTES == 0, "Stack sample must fill whole rows");
+
+typedef struct {
+  UINT64  Base;
+  UINT64  End;
+} TRIAL_RANGE;
+
+STATIC TRIAL_RANGE       mTrialDxeCore;
+STATIC TRIAL_RANGE       mTrialDxeStack;
+STATIC TRIAL_RANGE       mTrialOldStack;
+STATIC volatile BOOLEAN  mTrialHobsCached;
+
+STATIC
+VOID
+SetTrialRange (
+  OUT TRIAL_RANGE  *Range,
+  IN  UINT64       Base,
+  IN  UINT64       Length
+  )
+{
+  if ((Base != 0) && (Length != 0) && (Length <= MAX_UINT64 - Base)) {
+    Range->Base = Base;
+    Range->End  = Base + Length;
+  }
+}
+
+STATIC
+VOID
+CacheTrialBootInfo (
+  VOID
+  )
+{
+  // FILE_GUID in MU_BASECORE/MdeModulePkg/Core/Dxe/DxeMain.inf.
+  STATIC CONST EFI_GUID                   DxeCoreGuid = {
+    0xd6a2cb7f, 0x6a18, 0x4e2f, { 0xb4, 0x3b, 0x99, 0x20, 0xa7, 0x33, 0x70, 0x0a }
+  };
+  EFI_PEI_HOB_POINTERS                    Hob;
+  CONST EFI_HOB_MEMORY_ALLOCATION_HEADER  *Allocation;
+  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX   *Region;
+
+  // DxeCore and ArmCpuDxe link separate copies of this library. Cache the
+  // loader's HOB values in each copy during normal initialization.
+  Hob.Raw = GetHobList ();
+  while ((Hob.Raw != NULL) && ((Hob.Raw = GetNextHob (EFI_HOB_TYPE_MEMORY_ALLOCATION, Hob.Raw)) != NULL)) {
+    if (GET_HOB_LENGTH (Hob) >= sizeof (EFI_HOB_MEMORY_ALLOCATION)) {
+      Allocation = &Hob.MemoryAllocation->AllocDescriptor;
+      if (CompareGuid (&Allocation->Name, &gEfiHobMemoryAllocStackGuid)) {
+        SetTrialRange (&mTrialDxeStack, Allocation->MemoryBaseAddress, Allocation->MemoryLength);
+      } else if ((GET_HOB_LENGTH (Hob) >= sizeof (EFI_HOB_MEMORY_ALLOCATION_MODULE)) &&
+                 CompareGuid (&Allocation->Name, &gEfiHobMemoryAllocModuleGuid) &&
+                 CompareGuid (&Hob.MemoryAllocationModule->ModuleName, &DxeCoreGuid)) {
+        SetTrialRange (&mTrialDxeCore, Allocation->MemoryBaseAddress, Allocation->MemoryLength);
+      }
+    }
+    Hob.Raw = GET_NEXT_HOB (Hob);
+  }
+
+  for (Region = GetPlatformMemoryMap (); (Region != NULL) && (Region->Length != 0); Region++) {
+    if ((Region->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+        (Region->ArmAttributes == WRITE_BACK_XN) &&
+        (AsciiStrCmp (Region->Name, "UEFI Stack") == 0)) {
+      SetTrialRange (&mTrialOldStack, Region->Address, Region->Length);
+      break;
+    }
+  }
+
+  MemoryFence ();
+  mTrialHobsCached = TRUE;
+}
+
+STATIC
+BOOLEAN
+TrialRangeContains (
+  IN CONST TRIAL_RANGE  *Range,
+  IN UINT64             Address,
+  IN UINT64             Length
+  )
+{
+  return (Address >= Range->Base) && (Address < Range->End) &&
+         (Length <= Range->End - Address);
+}
+
+STATIC
+BOOLEAN
+TrialStackPageReadable (
+  IN UINT64  Address
+  )
+{
+  UINT64  SavedPar;
+  UINT64  Par;
+
+  // Use an EL1 read probe with the current PAN check. It does not load from
+  // Address. Require the identity-mapped normal WB RAM used for these stacks.
+  __asm__ __volatile__ (
+    "mrs %0, par_el1\n\tat s1e1rp, %2\n\tisb\n\tmrs %1, par_el1\n\tmsr par_el1, %0\n\tisb"
+    : "=&r" (SavedPar), "=&r" (Par)
+    : "r" (Address)
+    : "memory"
+    );
+  return ((Par & BIT0) == 0) && ((Par & TRIAL_PAR_PA_MASK) == (Address & TRIAL_PAR_PA_MASK)) &&
+         ((Par >> 56) == 0xFFU);
+}
+
+STATIC
+VOID
+ReportTrialStack (
+  IN UINT64   Sp,
+  IN UINT64   CurrentEl,
+  IN BOOLEAN  HobsCached
+  )
+{
+  STATIC CONST CHAR8    Hex[] = "0123456789ABCDEF";
+  CONST CHAR8           *StackName;
+  UINT64                Last;
+  CONST volatile UINT8  *Stack;
+  UINT8                 Bytes[TRIAL_STACK_BYTES];
+  CHAR8                 Line[TRIAL_STACK_ROW_BYTES * 2 + TRIAL_STACK_ROW_BYTES / 8];
+  UINTN                 Offset;
+  UINTN                 Index;
+  CHAR8                 *Out;
+  UINT8                 Byte;
+
+  StackName = NULL;
+  if (HobsCached && ((Sp & 0xFU) == 0)) {
+    if (TrialRangeContains (&mTrialDxeStack, Sp, TRIAL_STACK_BYTES)) {
+      StackName = "DXE";
+    } else if (TrialRangeContains (&mTrialOldStack, Sp, TRIAL_STACK_BYTES)) {
+      StackName = "OLD";
+    }
+  }
+  if ((StackName == NULL) || (CurrentEl != 4) || ((ArmReadSctlr () & BIT0) == 0)) {
+    ExcPrint ("STACK=UNAVAILABLE\n");
+    return;
+  }
+
+  // A 128-byte window spans at most two minimum-size (4 KiB) granules.
+  // Check every covered page before reading any stack byte.
+  Last = Sp + TRIAL_STACK_BYTES - 1;
+  if (!TrialStackPageReadable (Sp) ||
+      ((Sp / EFI_PAGE_SIZE != Last / EFI_PAGE_SIZE) && !TrialStackPageReadable (Last))) {
+    ExcPrint ("STACK=UNAVAILABLE\n");
+    return;
+  }
+
+  Stack = (CONST volatile UINT8 *)(UINTN)Sp;
+  for (Index = 0; Index < TRIAL_STACK_BYTES; Index++) {
+    Bytes[Index] = Stack[Index];
+  }
+
+  ExcPrint ("STACK=%u %a\n", TRIAL_STACK_BYTES, StackName);
+  for (Offset = 0; Offset < TRIAL_STACK_BYTES; Offset += TRIAL_STACK_ROW_BYTES) {
+    Out = Line;
+    for (Index = 0; Index < TRIAL_STACK_ROW_BYTES; Index++) {
+      if ((Index != 0) && ((Index % 8) == 0)) {
+        *Out++ = ' ';
+      }
+      Byte   = Bytes[Offset + Index];
+      *Out++ = Hex[Byte >> 4];
+      *Out++ = Hex[Byte & 0xFU];
+    }
+    *Out = '\0';
+    ExcPrint ("+%02x: %a\n", (UINT32)Offset, Line);
+  }
 }
 
 STATIC
@@ -378,42 +553,99 @@ ReportTrialException (
   UINT64  Elr;
   UINT64  Esr;
   UINT64  Far;
+  UINT64  Spsr;
+  UINT64  Vbar;
+  UINT64  Snapshot;
+  UINTN   DispatchSlot;
+  BOOLEAN HobsCached;
 
-  // Keep the minimum report independent of DXE tables and of addresses found
-  // in the saved context. Capture the live state before calling the printer.
+  // Capture live state before calling the printer. Use cached HOB scalars
+  // so the exception path never walks the HOB list.
   __asm__ __volatile__ (
     "mrs %0, CurrentEL\n\tmov %1, sp"
     : "=r" (CurrentEl), "=r" (HandlerSp)
     );
+  Vbar = 0;
   if (CurrentEl == 4) {
     __asm__ __volatile__ (
-      "mrs %0, elr_el1\n\tmrs %1, esr_el1\n\tmrs %2, far_el1"
-      : "=r" (Elr), "=r" (Esr), "=r" (Far)
+      "mrs %0, elr_el1\n\tmrs %1, esr_el1\n\tmrs %2, far_el1\n\tmrs %3, spsr_el1\n\tmrs %4, vbar_el1"
+      : "=r" (Elr), "=r" (Esr), "=r" (Far), "=r" (Spsr), "=r" (Vbar)
       );
   } else if (CurrentEl == 8) {
     __asm__ __volatile__ (
-      "mrs %0, elr_el2\n\tmrs %1, esr_el2\n\tmrs %2, far_el2"
-      : "=r" (Elr), "=r" (Esr), "=r" (Far)
+      "mrs %0, elr_el2\n\tmrs %1, esr_el2\n\tmrs %2, far_el2\n\tmrs %3, spsr_el2\n\tmrs %4, vbar_el2"
+      : "=r" (Elr), "=r" (Esr), "=r" (Far), "=r" (Spsr), "=r" (Vbar)
       );
   } else {
-    Elr = Regs->ELR;
     Esr = Regs->ESR;
-    Far = Regs->FAR;
   }
 
-  ExcPrint ("\n[DXE_TRIAL] %a EL%u\n", Name, (UINT32)(CurrentEl >> 2));
-  if ((CurrentEl == 4) || (CurrentEl == 8)) {
-    ExcPrint ("HW  ELR=%016lx ESR=%08lx FAR=%016lx\n", Elr, Esr, Far);
+  Snapshot     = ArmGenericTimerGetSystemCount ();
+  DispatchSlot = (UINTN)&gNp05jDxeTrialDispatchStep;
+  HobsCached   = mTrialHobsCached;
+  MemoryFence ();
+
+  // Start at the top of the existing bottom-third window. NP05J allows
+  // 200 columns and 21 lines there, including the blank row after the hold line.
+#if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  ExcPrint ("\v");
+#endif
+  ExcPrint ("[DXE_TRIAL] SNAP=%016lx BEGIN %a EL%u\n", Snapshot, Name, (UINT32)(CurrentEl >> 2));
+  if (HobsCached && (mTrialDxeCore.Base != 0)) {
+    ExcPrint (
+      "DXE_CORE=[%016lx,%016lx) VBAR=%016lx DISP_SLOT=%016lx STACK_HOB=[%016lx,%016lx)\n",
+      mTrialDxeCore.Base, mTrialDxeCore.End, Vbar, (UINT64)DispatchSlot, mTrialDxeStack.Base, mTrialDxeStack.End
+      );
+  } else {
+    ExcPrint ("DXE_CORE=UNAVAILABLE VBAR=%016lx DISP_SLOT=%016lx\n", Vbar, (UINT64)DispatchSlot);
   }
-  ExcPrint ("CTX ELR=%016lx ESR=%08lx FAR=%016lx\n", Regs->ELR, Regs->ESR, Regs->FAR);
+  if ((CurrentEl == 4) || (CurrentEl == 8)) {
+    ExcPrint ("HW  ELR=%016lx ESR=%08lx FAR=%016lx SPSR=%08lx\n", Elr, Esr, Far, Spsr);
+  }
+  ExcPrint ("CTX ELR=%016lx ESR=%08lx FAR=%016lx SPSR=%08lx\n", Regs->ELR, Regs->ESR, Regs->FAR, Regs->SPSR);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx LR=%016lx\n", Regs->SP, HandlerSp, Regs->LR);
-  if (CurrentEl == 4) {
+  if ((CurrentEl == 4) && HobsCached &&
+      TrialRangeContains (&mTrialDxeCore, DispatchSlot, sizeof (gNp05jDxeTrialDispatchStep))) {
     ReportTrialLastDispatch ();
     ReportTrialLastImage ();
+  } else {
+    // ArmCpuDxe's local zero is not evidence about the Core dispatcher.
+    ExcPrint ("[DXE_TRIAL] DISP_LAST=UNAVAILABLE\n");
   }
+
+  ExcPrint (
+    "X0=%016lx X1=%016lx X2=%016lx X3=%016lx X4=%016lx X5=%016lx X6=%016lx X7=%016lx\n",
+    Regs->X0, Regs->X1, Regs->X2, Regs->X3, Regs->X4, Regs->X5, Regs->X6, Regs->X7
+    );
+  ExcPrint (
+    "X8=%016lx X9=%016lx X10=%016lx X11=%016lx X12=%016lx X13=%016lx X14=%016lx X15=%016lx\n",
+    Regs->X8, Regs->X9, Regs->X10, Regs->X11, Regs->X12, Regs->X13, Regs->X14, Regs->X15
+    );
+  ExcPrint (
+    "X16=%016lx X17=%016lx X18=%016lx X19=%016lx X20=%016lx X21=%016lx X22=%016lx X23=%016lx\n",
+    Regs->X16, Regs->X17, Regs->X18, Regs->X19, Regs->X20, Regs->X21, Regs->X22, Regs->X23
+    );
+  ExcPrint (
+    "X24=%016lx X25=%016lx X26=%016lx X27=%016lx X28=%016lx X29=%016lx X30=%016lx\n",
+    Regs->X24, Regs->X25, Regs->X26, Regs->X27, Regs->X28, Regs->FP, Regs->LR
+    );
+  ReportTrialStack (Regs->SP, CurrentEl, HobsCached);
   DescribeExceptionSyndrome (Esr);
+  ExcPrint ("[DXE_TRIAL] SNAP=%016lx END\n", Snapshot);
 }
 #endif
+
+RETURN_STATUS
+EFIAPI
+DefaultExceptionHandlerLibConstructor (
+  VOID
+  )
+{
+#ifdef PABL_NP05J_DXE_TRIAL
+  CacheTrialBootInfo ();
+#endif
+  return RETURN_SUCCESS;
+}
 
 STATIC
 VOID
@@ -622,7 +854,7 @@ DefaultExceptionHandler (
 #endif
 
 #ifdef PABL_NP05J_DXE_TRIAL
-  ExcPrint ("\n[EXC] Holding %us before warm reset...\n", EXC_RESET_HOLD_SECONDS);
+  ExcPrint ("[EXC] Holding %us before warm reset...\n", EXC_RESET_HOLD_SECONDS);
 #else
   {
     ARM_MEMORY_REGION_DESCRIPTOR_EX  *MemMap = GetPlatformMemoryMap ();

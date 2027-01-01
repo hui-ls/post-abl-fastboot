@@ -440,7 +440,7 @@ class SnapshotTests(unittest.TestCase):
         dispatcher = "\n".join(line for line in dispatcher.splitlines() if not line.startswith("#include "))
         # Run the real recorder and formatter on the host, without EL register reads.
         records = handler.split("#ifdef PABL_NP05J_DXE_TRIAL\ntypedef", 1)[1]
-        records = "typedef" + records.split("STATIC\nVOID\nReportTrialException", 1)[0]
+        records = "typedef" + records.split("#define TRIAL_STACK_BYTES", 1)[0]
         fixture = r"""
 #include <assert.h>
 #include <stdarg.h>
@@ -478,7 +478,8 @@ static void MemoryFence (void) {
 }
 
 static void ExcPrint (const char *Format, ...) {
-  assert(strchr(Format, '\n') == Format + strlen(Format) - 1);
+  const char *FirstBreak = strchr(Format, '\n');
+  assert(FirstBreak != NULL && Format[strlen(Format) - 1] == '\n');
   va_list Args;
   va_start(Args, Format);
   if (strcmp(Format, "[DXE_TRIAL] DISP_LAST=%a\n") == 0) {
@@ -488,6 +489,8 @@ static void ExcPrint (const char *Format, ...) {
     return;
   }
   assert(strncmp(Format, "[DXE_TRIAL] LAST=", 17) == 0);
+  assert(strncmp(FirstBreak + 1, "DONE(", 5) == 0);
+  assert(strchr(FirstBreak + 1, '\n') == Format + strlen(Format) - 1);
   assert(va_arg(Args, UINT64) == Expected[0]);
   const EFI_GUID *Guid = va_arg(Args, const EFI_GUID *);
   assert(Guid->Data[15] == ExpectedGuid);
