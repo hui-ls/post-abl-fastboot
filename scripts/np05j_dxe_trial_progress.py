@@ -1,12 +1,15 @@
-"""Insert four DXE Core progress messages only for the duration of a trial build."""
+"""Insert DXE Core progress messages only for the duration of a trial build."""
 
 from contextlib import ExitStack, contextmanager
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 
+
+MEMORY_MARKER_FALLBACK = "PABL_NP05J_TRIAL_ALLOW_MISSING_MEMORY_MARKER"
 
 MARKER_MACRO = r"""#ifdef PABL_NP05J_DXE_TRIAL
 #include <Uefi.h>
@@ -28,57 +31,104 @@ MARKER_MACRO = r"""#ifdef PABL_NP05J_DXE_TRIAL
 """
 
 
-def require_one(text: str, pattern: str, site: str) -> re.Match:
+class AnchorError(ValueError):
+    """A source anchor could not be identified reliably."""
+
+
+def require_one(text: str, pattern: str, site: str, *, first_line: int = 1) -> re.Match:
     matches = list(re.finditer(pattern, text, re.MULTILINE))
     if len(matches) != 1:
-        raise ValueError(f"{site}: expected one source anchor, found {len(matches)}")
+        lines = ", ".join(str(first_line + text.count("\n", 0, match.start())) for match in matches)
+        locations = f" (candidate lines: {lines})" if lines else ""
+        raise AnchorError(f"{site}: expected one source anchor, found {len(matches)}{locations}")
     return matches[0]
 
 
-def function_body(text: str, name: str) -> re.Match:
-    return require_one(text, rf"^{name}\s*\([^;{{}}]*\)\s*\{{\n(?P<body>(?s:.*?))^\}}", name)
+def mask_non_code(text: str) -> str:
+    # Retain offsets and line numbers while ignoring examples in comments and literals.
+    def blank(match: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", match[0])
+
+    comments_or_literals = (
+        r"//(?:\\\n|[^\n])*|/\*[\s\S]*?\*/"
+        r"""|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'"""
+    )
+    code = re.sub(comments_or_literals, blank, text)
+    return re.sub(r"^[ \t]*#(?:\\\n|[^\n])*", blank, code, flags=re.MULTILINE)
+
+
+def function_body(text: str, name: str, source: Path) -> re.Match:
+    pattern = rf"^{name}\s*\([^;{{}}]*\)\s*\{{\n(?P<body>(?s:.*?))^\}}"
+    return require_one(text, pattern, f"{source}: {name}")
 
 
 def add_markers(text: str, markers: list[tuple[int, str]]) -> str:
     include = re.search(r"^#include[ \t]", text, re.MULTILINE)
-    if include is None or "NP05J_DXE_TRIAL_MARK" in text:
-        raise ValueError("Expected unmodified DXE Core source with an include")
+    if include is None:
+        raise ValueError("Expected a DXE Core source include before adding markers")
     for offset, label in reversed(markers):
         text = text[:offset] + f'  NP05J_DXE_TRIAL_MARK ("{label}");\n' + text[offset:]
     return text[:include.start()] + MARKER_MACRO + text[include.start():]
 
 
-def mark_dxe_main(text: str) -> str:
-    function = function_body(text, "DxeMain")
-    body = function["body"]
+def mark_dxe_main(text: str, source: Path) -> tuple[str, str | None]:
+    function = function_body(mask_non_code(text), "DxeMain", source)
+    start = function.start("body")
+    first_line = text.count("\n", 0, start) + 1
+    body = text[start:function.end("body")]
     vectors = require_one(
         body, r"^  (?:Status\s*=\s*)?InitializeCpuExceptionHandlers\s*\([^;{}]*\);[ \t]*\n",
-        "DxeMain vector installation",
-    )
-    memory = require_one(
-        body, r"^  Status\s*=\s*CoreInitializeMemoryServices\s*\(", "DxeMain memory services",
+        f"{source}: DxeMain vector installation", first_line=first_line,
     )
     dispatch = require_one(
-        body, r"^  (?:Status\s*=\s*)?CoreDispatcher[ \t]*\([ \t]*\);[ \t]*$", "DxeMain dispatcher",
+        body, r"^  (?:Status\s*=\s*)?CoreDispatcher[ \t]*\([ \t]*\);[ \t]*$",
+        f"{source}: DxeMain dispatcher", first_line=first_line,
     )
-    if not vectors.end() <= memory.start() < dispatch.start():
-        raise ValueError("Unexpected order of DXE Core initialization calls")
+    if vectors.end() > dispatch.start():
+        raise AnchorError(f"{source}: DxeMain dispatcher precedes vector installation")
 
-    start = function.start("body")
-    return add_markers(text, [
+    # This call is only an order check. Match the callee regardless of how its
+    # result is used; the marker itself still belongs on the success return.
+    memory_site = f"{source}: DxeMain memory services (CoreInitializeMemoryServices)"
+    memory_issue = None
+    try:
+        memory = require_one(
+            function["body"], r"\bCoreInitializeMemoryServices\s*\(",
+            memory_site, first_line=first_line,
+        )
+        if not vectors.end() <= memory.start() < dispatch.start():
+            line = first_line + body.count("\n", 0, memory.start())
+            raise AnchorError(f"{memory_site}: call at line {line} must follow vector installation and precede CoreDispatcher")
+    except AnchorError as exc:
+        memory_issue = str(exc)
+
+    patched = add_markers(text, [
         (start, "1/4 DxeMain entry"),
         (start + vectors.end(), "2/4 DXE Core vectors installed"),
         (start + dispatch.start(), "4/4 before CoreDispatcher"),
     ])
+    return patched, memory_issue
 
 
-def mark_memory_ready(text: str) -> str:
+def mark_memory_ready(text: str, source: Path) -> str:
     # Mark the existing success path; the caller's ASSERT_EFI_ERROR can return.
-    function = function_body(text, "CoreInitializeMemoryServices")
-    success = require_one(function["body"], r"^  return[ \t]+EFI_SUCCESS;[ \t]*$", "Memory-service success return")
-    return add_markers(text, [
-        (function.start("body") + success.start(), "3/4 memory services ready"),
-    ])
+    function = function_body(mask_non_code(text), "CoreInitializeMemoryServices", source)
+    start = function.start("body")
+    body = function["body"]
+    status = r"(?:EFI_SUCCESS|RETURN_SUCCESS)"
+    success = require_one(
+        body, rf"\breturn\b\s*(?:{status}|\(\s*{status}\s*\))\s*;",
+        f"{source}: CoreInitializeMemoryServices success return",
+        first_line=text.count("\n", 0, start) + 1,
+    )
+    offset = start + success.start()
+    line_start = text.rfind("\n", 0, offset) + 1
+    previous = body[:success.start()].rstrip()
+    # Inserting a statement before an unbraced if/else/loop would change control flow.
+    if text[line_start:offset].strip() or (previous and previous[-1] not in ";{}"):
+        line = text.count("\n", 0, offset) + 1
+        raise AnchorError(f"{source}:{line}: CoreInitializeMemoryServices success return is not a standalone statement")
+    return add_markers(text, [(line_start, "3/4 memory services ready")])
 
 
 def declare_dependencies(text: str) -> str:
@@ -114,22 +164,52 @@ def stage_source(path: Path, original: bytes, patched: bytes):
             replacement.replace(path)
 
 
+def read_source(path: Path) -> tuple[bytes, str]:
+    original = path.read_bytes()
+    text = original.decode("utf-8").replace("\r\n", "\n")
+    if "NP05J_DXE_TRIAL_MARK" in text:
+        raise ValueError(f"{path}: already contains DXE_TRIAL markers; expected unmodified source")
+    return original, text
+
+
 def main(command: list[str]) -> int:
     if not command:
         raise ValueError("Expected the platform build command")
-    core = Path("MU_BASECORE/MdeModulePkg/Core/Dxe")
-    edits = []
+    fallback = os.environ.get(MEMORY_MARKER_FALLBACK, "0")
+    if fallback not in ("0", "1"):
+        raise ValueError(f"{MEMORY_MARKER_FALLBACK} must be 0 or 1")
+
+    core = Path("MU_BASECORE/MdeModulePkg/Core/Dxe").resolve()
+    dxe_main = core / "DxeMain/DxeMain.c"
+    gcd = core / "Gcd/Gcd.c"
+    inf = core / "DxeMain.inf"
     # Validate all anchors before staging any source in the build workspace.
-    for name, transform in (
-        ("DxeMain/DxeMain.c", mark_dxe_main),
-        ("Gcd/Gcd.c", mark_memory_ready),
-        ("DxeMain.inf", declare_dependencies),
-    ):
-        path = core / name
-        original = path.read_bytes()
-        patched = transform(original.decode("utf-8").replace("\r\n", "\n")).encode("utf-8")
-        if patched != original:
-            edits.append((path, original, patched))
+    original_main, main_text = read_source(dxe_main)
+    patched_main, memory_issue = mark_dxe_main(main_text, dxe_main)
+    edits = [(dxe_main, original_main, patched_main.encode("utf-8"))]
+    try:
+        original_gcd, gcd_text = read_source(gcd)
+        if memory_issue is None:
+            patched_gcd = mark_memory_ready(gcd_text, gcd)
+            edits.append((gcd, original_gcd, patched_gcd.encode("utf-8")))
+    except AnchorError as exc:
+        memory_issue = str(exc)
+    except FileNotFoundError:
+        if memory_issue is None:
+            memory_issue = f"{gcd}: memory-service source file not found"
+    if memory_issue is not None:
+        if fallback == "0":
+            raise AnchorError(f"{memory_issue}; set {MEMORY_MARKER_FALLBACK}=1 to skip marker 3/4 on anchor mismatch")
+        print(
+            f"WARNING: DXE_TRIAL progress markers: {memory_issue}; "
+            "skipping 3/4 memory services ready; continuing with markers 1/4, 2/4 and 4/4.",
+            file=sys.stderr,
+            flush=True,
+        )
+    original_inf, inf_text = read_source(inf)
+    patched_inf = declare_dependencies(inf_text).encode("utf-8")
+    if patched_inf != original_inf:
+        edits.append((inf, original_inf, patched_inf))
     with ExitStack() as staged:
         for edit in edits:
             staged.enter_context(stage_source(*edit))

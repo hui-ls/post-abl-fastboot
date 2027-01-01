@@ -155,6 +155,8 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 `scripts/build_np05j_firmware.sh` 默认保留 NP05J 严格预检。显式传入 `--unverified-trial` 才构建 `DXE_TRIAL`：继续使用候选 `PcdSystemMemorySize`，省略设备 DSDT、Linux 固件 DTB 和 `RamPartitionDxe`，跳过完整严格校验。中间产物放在 `nosb_debug_dxe_trial`，分发目录为 `output/dist/sm8750/nubia-np05j/DXE_TRIAL/`，不覆盖 Actions #11 的旧 PrePi 停机包。`build_ready=false`；实机观察点见 [NP05J DXE_TRIAL 记录](adaptation/nubia-np05j.md#dxe_trialprepi-之后的验证)。
 
+DXE_TRIAL 的四个 DXE Core 进度标记默认都要求锚点通过校验。若无法确认内存服务调用的位置或唯一的成功返回位置，可用 `PABL_NP05J_TRIAL_ALLOW_MISSING_MEMORY_MARKER=1 bash scripts/build_np05j_firmware.sh --unverified-trial`。此设置仍检查内存锚点；仅在检查失败时输出带文件路径的警告、略过 `3/4 memory services ready`，并保留其余三个标记继续构建。其他锚点及编译失败仍会中止；产物继续使用独立的 DXE_TRIAL 命名。
+
 ## 3. 刷入与测试
 
 > [!IMPORTANT]
