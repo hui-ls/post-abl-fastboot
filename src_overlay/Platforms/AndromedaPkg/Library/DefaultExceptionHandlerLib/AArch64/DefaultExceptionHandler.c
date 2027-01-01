@@ -10,6 +10,9 @@
 **/
 
 #include <Uefi.h>
+#ifdef PABL_NP05J_DXE_TRIAL
+#include <PiDxe.h>
+#endif
 #include <Library/ArmGenericTimerCounterLib.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
@@ -251,10 +254,15 @@ BaseName (
 #endif
 
 #ifdef PABL_NP05J_DXE_TRIAL
+#define TRIAL_PAGE_SIZE       0x1000ULL
+#define TRIAL_PAR_PAGE_MASK   0x0000FFFFFFFFF000ULL
+#define TRIAL_HOB_MAX_BYTES   0x10000ULL
+#define TRIAL_WATCH_SP        0xA764C880ULL
+
 STATIC
 UINT64
 ReportTrialTranslation (
-  IN CONST CHAR8  *Region,
+  IN CONST CHAR8  *Region OPTIONAL,
   IN UINT64       Address,
   IN BOOLEAN      WriteAccess
   )
@@ -275,37 +283,149 @@ ReportTrialTranslation (
     : "=&r" (Par) : "r" (SavedPar) : "memory"
     );
 
-  ExcPrint ("AT %a %a VA=%016lx PAR_EL1=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+  if (Region != NULL) {
+    ExcPrint ("AT %a %a VA=%016lx PAR_EL1=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+  }
   return Par;
 }
 
 STATIC
-VOID
-DumpTrialStackTop (
-  VOID
+BOOLEAN
+TrialIdentityReadPage (
+  IN CONST CHAR8  *Region OPTIONAL,
+  IN UINT64       Address
   )
 {
-  CONST UINT64  DumpBase = 0xC3BFFEC0ULL;
-  CONST UINT64  DumpEnd  = 0xC3C00000ULL;
-  CONST UINT64  PageMask = 0x0000FFFFFFFFF000ULL;
-  UINT64        Address;
-  UINT64        Par;
-  UINT64        Word0;
-  UINT64        Word1;
+  UINT64  Par;
 
-  // The entire dump is in one 4 KiB stack page. Do not read through an
-  // alias or after an unsuccessful AT; TTBR0 itself is a physical address.
-  Par = ReportTrialTranslation ("stack dump page", DumpBase, FALSE);
-  if (((Par & BIT0) != 0) || ((Par & PageMask) != (DumpBase & PageMask))) {
-    ExcPrint ("Stack top dump skipped: page has no identity read translation\n");
+  Par = ReportTrialTranslation (Region, Address, FALSE);
+  return (Par & (TRIAL_PAR_PAGE_MASK | BIT0)) == (Address & TRIAL_PAR_PAGE_MASK);
+}
+
+STATIC
+VOID
+DumpTrialStack (
+  IN CONST CHAR8  *Region,
+  IN UINT64       DumpBase,
+  IN UINT64       DumpEnd
+  )
+{
+  UINT64  Address;
+  UINT64  Word0;
+  UINT64  Word1;
+
+  // Both fixed windows are within a single 4 KiB RAM page.
+  if (!TrialIdentityReadPage (Region, DumpBase)) {
+    ExcPrint ("%a dump skipped: page has no identity read translation\n", Region);
     return;
   }
 
   for (Address = DumpBase; Address < DumpEnd; Address += 2 * sizeof (UINT64)) {
     Word0 = *(CONST volatile UINT64 *)(UINTN)Address;
     Word1 = *(CONST volatile UINT64 *)(UINTN)(Address + sizeof (UINT64));
-    ExcPrint ("Stack top VA=%016lx: %016lx %016lx\n", Address, Word0, Word1);
+    ExcPrint ("%a VA=%016lx: %016lx %016lx\n", Region, Address, Word0, Word1);
   }
+}
+
+STATIC
+VOID
+ReportTrialHandoffHobs (
+  IN UINT64  Address
+  )
+{
+  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX  *Heap;
+  CONST EFI_HOB_HANDOFF_INFO_TABLE       *Phit;
+  CONST EFI_HOB_GENERIC_HEADER           *Header;
+  CONST EFI_HOB_RESOURCE_DESCRIPTOR      *Resource;
+  CONST EFI_HOB_MEMORY_ALLOCATION        *Allocation;
+  UINT64                                 Base;
+  UINT64                                 Last;
+  UINT64                                 Cursor;
+  UINT16                                 Length;
+  UINT32                                 ResourceMatches;
+  UINT32                                 AllocationMatches;
+
+  // PrePi constructs its handoff list at the base of DXE Heap. Use that
+  // list directly: the exception can occur before DXE tables are available.
+  Heap = GetPlatformMemoryMap ();
+  while ((Heap != NULL) && (Heap->Length != 0) && (AsciiStrCmp (Heap->Name, "DXE Heap") != 0)) {
+    Heap++;
+  }
+  if ((Heap == NULL) || (Heap->Length < sizeof (*Phit) + sizeof (*Header))) {
+    ExcPrint ("Handoff HOBs skipped: DXE Heap not found\n");
+    return;
+  }
+
+  Base = Heap->Address;
+  if (((Base & (TRIAL_PAGE_SIZE - 1)) != 0) || !TrialIdentityReadPage ("handoff PHIT", Base)) {
+    ExcPrint ("Handoff HOBs skipped: unreadable PHIT at %016lx\n", Base);
+    return;
+  }
+
+  Phit = (CONST EFI_HOB_HANDOFF_INFO_TABLE *)(UINTN)Base;
+  Last = Phit->EfiEndOfHobList;
+  if ((Phit->Header.HobType != EFI_HOB_TYPE_HANDOFF) || (Phit->Header.HobLength != sizeof (*Phit)) ||
+      (Phit->EfiMemoryBottom != Base) || ((Last & 7U) != 0) || (Last < Base + sizeof (*Phit)) ||
+      (Last - Base > MIN (Heap->Length, TRIAL_HOB_MAX_BYTES) - sizeof (*Header)) ||
+      (Phit->EfiFreeMemoryBottom < Last + sizeof (*Header))) {
+    ExcPrint ("Handoff HOBs skipped: invalid PHIT bounds (base=%016lx end=%016lx)\n", Base, Last);
+    return;
+  }
+
+  for (Cursor = Base + TRIAL_PAGE_SIZE; Cursor <= Last; Cursor += TRIAL_PAGE_SIZE) {
+    if (!TrialIdentityReadPage (NULL, Cursor)) {
+      ExcPrint ("Handoff HOBs skipped: unreadable page at %016lx\n", Cursor);
+      return;
+    }
+  }
+
+  Header = (CONST EFI_HOB_GENERIC_HEADER *)(UINTN)Last;
+  if ((Header->HobType != EFI_HOB_TYPE_END_OF_HOB_LIST) || (Header->HobLength != sizeof (*Header))) {
+    ExcPrint ("Handoff HOBs skipped: invalid terminator at %016lx\n", Last);
+    return;
+  }
+
+  ResourceMatches   = 0;
+  AllocationMatches = 0;
+  for (Cursor = Base + sizeof (*Phit); Cursor < Last; Cursor += Length) {
+    Header = (CONST EFI_HOB_GENERIC_HEADER *)(UINTN)Cursor;
+    Length = Header->HobLength;
+    if ((Length < sizeof (*Header)) || ((Length & 7U) != 0) || (Length > Last - Cursor) ||
+        (Header->HobType == EFI_HOB_TYPE_END_OF_HOB_LIST) ||
+        ((Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) && (Length < sizeof (*Resource))) ||
+        ((Header->HobType == EFI_HOB_TYPE_MEMORY_ALLOCATION) && (Length < sizeof (*Allocation)))) {
+      ExcPrint ("Handoff HOB scan stopped: invalid HOB at %016lx\n", Cursor);
+      return;
+    }
+
+    if (Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
+      Resource = (CONST EFI_HOB_RESOURCE_DESCRIPTOR *)Header;
+      if ((Address >= Resource->PhysicalStart) && (Address - Resource->PhysicalStart < Resource->ResourceLength)) {
+        ExcPrint (
+          "SP resource HOB @%016lx type=%u attr=%016lx owner=%g\n  base=%016lx len=%016lx\n",
+          Cursor, (UINT32)Resource->ResourceType, (UINT64)Resource->ResourceAttribute,
+          &Resource->Owner, Resource->PhysicalStart, Resource->ResourceLength
+          );
+        ResourceMatches++;
+      }
+    } else if (Header->HobType == EFI_HOB_TYPE_MEMORY_ALLOCATION) {
+      Allocation = (CONST EFI_HOB_MEMORY_ALLOCATION *)Header;
+      if ((Address >= Allocation->AllocDescriptor.MemoryBaseAddress) &&
+          (Address - Allocation->AllocDescriptor.MemoryBaseAddress < Allocation->AllocDescriptor.MemoryLength)) {
+        ExcPrint (
+          "SP allocation HOB @%016lx type=%u name=%g\n  base=%016lx len=%016lx\n",
+          Cursor, (UINT32)Allocation->AllocDescriptor.MemoryType, &Allocation->AllocDescriptor.Name,
+          Allocation->AllocDescriptor.MemoryBaseAddress, Allocation->AllocDescriptor.MemoryLength
+          );
+        AllocationMatches++;
+      }
+    }
+  }
+
+  ExcPrint (
+    "Handoff PHIT=%016lx PA=%016lx: resource=%u allocation=%u\n",
+    Base, Address, ResourceMatches, AllocationMatches
+    );
 }
 
 STATIC
@@ -328,6 +448,8 @@ ReportTrialException (
   UINT64  Tcr;
   UINT64  Sctlr;
   UINT64  RootBase;
+  UINT64  InterruptedSp;
+  UINT32  InterruptedMode;
 
   // Capture live C-handler state before logging. If SP_EL0 is selected,
   // the value from MOV SP is its live value; do not use MRS SP_EL0 then.
@@ -369,14 +491,22 @@ ReportTrialException (
   ExcPrint ("HW  TCR=%016lx SCTLR=%016lx\n", Tcr, Sctlr);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
   ExcPrint ("CTX FRAME=%016lx HANDLER SPSel=%u\n", (UINT64)(UINTN)Regs, (UINT32)StackSelect);
+  // ArmExceptionLib saves the vector-entry SP_ELx, including on an
+  // exception from SP_EL0. Only the ELxh case interrupted that bank.
+  ExcPrint ("CTX SP slot @%016lx: vector SP_EL%u\n", (UINT64)(UINTN)&Regs->SP, (UINT32)(CurrentEl >> 2));
   ExcPrint (
-    "SP sources: CTX=frame SP slot; HANDLER=C live SP; SP_EL0(live,%a)=%016lx\n",
+    "SP sources: HANDLER=C live SP; SP_EL0(live,%a)=%016lx\n",
     (StackSelect == 0) ? "mov sp" : "mrs", LiveSpEl0
     );
   ExcPrint ("CTX LR=%016lx FP=%016lx\n", Regs->LR, Regs->FP);
   ExcPrint ("CTX X0=%016lx X1=%016lx (saved X1 slot @%016lx)\n", Regs->X0, Regs->X1, (UINT64)(UINTN)&Regs->X1);
   ExcPrint ("CTX X2=%016lx X3=%016lx\n", Regs->X2, Regs->X3);
   ExcPrint ("CTX X16=%016lx X17=%016lx\n", Regs->X16, Regs->X17);
+  ExcPrint ("CTX X19=%016lx X20=%016lx\n", Regs->X19, Regs->X20);
+  ExcPrint ("CTX X21=%016lx X22=%016lx\n", Regs->X21, Regs->X22);
+  ExcPrint ("CTX X23=%016lx X24=%016lx\n", Regs->X23, Regs->X24);
+  ExcPrint ("CTX X25=%016lx X26=%016lx\n", Regs->X25, Regs->X26);
+  ExcPrint ("CTX X27=%016lx X28=%016lx\n", Regs->X27, Regs->X28);
   DescribeExceptionSyndrome (Esr);
 
   if ((CurrentEl != 4) || ((Sctlr & BIT0) == 0) || (((Esr >> 26) & 0x3fU) != 0x21U)) {
@@ -387,9 +517,27 @@ ReportTrialException (
   ReportTrialTranslation ("vectors", Vbar, FALSE);
   ReportTrialTranslation ("handler stack", HandlerSp, TRUE);
   ReportTrialTranslation ("exception frame", (UINTN)Regs, TRUE);
-  if (Regs->SP != 0) {
-    // The interrupted SP can be the first address above a descending stack.
-    ReportTrialTranslation ("interrupted stack below SP", Regs->SP - 1, TRUE);
+  InterruptedMode = (UINT32)(Spsr & 0x1FU);
+  InterruptedSp   = 0;
+  if (InterruptedMode == 5U) { // EL1h
+    InterruptedSp = Regs->SP;
+  } else if ((InterruptedMode == 4U) && (StackSelect != 0)) { // EL1t, SP_EL0 bank is inactive in the handler
+    InterruptedSp = LiveSpEl0;
+  }
+
+  if (InterruptedSp != 0) {
+    ExcPrint (
+      "Interrupted %a SP=%016lx align16=%a\n",
+      (InterruptedMode == 5U) ? "SP_EL1" : "SP_EL0", InterruptedSp,
+      ((InterruptedSp & 0xFU) == 0) ? "yes" : "no"
+      );
+    ReportTrialTranslation ("interrupted stack at SP", InterruptedSp, TRUE);
+    if ((InterruptedSp & (TRIAL_PAGE_SIZE - 1)) == 0) {
+      // The interrupted SP can be the first address above a descending stack.
+      ReportTrialTranslation ("interrupted stack below SP", InterruptedSp - 16, TRUE);
+    }
+  } else {
+    ExcPrint ("Interrupted SP unavailable (SPSR.M=%02x)\n", InterruptedMode);
   }
 
   if (((Tcr & (BIT59 | BIT15 | BIT14)) == 0) && (((Tcr >> 32) & 7U) <= 5U)) {
@@ -402,8 +550,11 @@ ReportTrialException (
     ReportTrialTranslation ("TTBR0 base as VA", RootBase, FALSE);
 
     if ((Regs->SP >= 0xC3BC0000ULL) && (Regs->SP <= 0xC3C00000ULL)) {
-      DumpTrialStackTop ();
+      DumpTrialStack ("Stack top", 0xC3BFFEC0ULL, 0xC3C00000ULL);
     }
+
+    DumpTrialStack ("Stack watch", 0xA764C800ULL, 0xA764C900ULL);
+    ReportTrialHandoffHobs (TRIAL_WATCH_SP);
   }
 }
 #endif
