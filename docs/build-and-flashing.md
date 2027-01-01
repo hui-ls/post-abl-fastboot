@@ -104,7 +104,7 @@ bash scripts/build_np05j_firmware.sh --preflight-only
 bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000 --preflight-only
 # 试验构建仅省略 NP05J DSDT.aml 与 Linux 固件 DTB 的 FDF 成员；不运行严格镜像 verifier
 bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000
-# 单独整理带 UNVERIFIED_TRIAL 标记的包；不生成 update.json 或 Release
+# 单独整理带 DXE_TRIAL 标记的包；不生成 update.json 或 Release
 python3 scripts/package_release.py --device-spec sm8750/nubia-np05j --unverified-trial --trial-system-memory-size 0x300000000
 
 # 日常增量开发编译可使用（切换同包下的不同设备时会自动清理 Build/<Pkg> 缓存）：
@@ -153,7 +153,7 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 `ota_module` 目标由 `scripts/build.sh` 独立派发至 `android_ota/build_module.sh` 执行全量编译、主机单元测试并同步产物至 `output/target/common/pabl_ota_bridge.zip`。
 
-`scripts/build_np05j_firmware.sh` 默认保留 NP05J 严格预检和完整 `verify_rebuilt_images.py` 校验。单独显式传入 `--unverified-trial` 才进入隔离试验流程：只对 `sm8750/nubia-np05j` 设置 FDF omission 宏以省略 DSDT 与 Linux 固件 DTB 两个成员；其他设备与普通构建不受影响。该模式把 `PcdSystemMemorySize` 候选作为构建期临时宏注入，不改变设备 JSON 或 `build_ready=false`，并跳过严格镜像 verifier；因此生成结果只标记为 `UNVERIFIED_TRIAL`，不是 `VERIFIED`。镜像、FD、包名、日志和元数据均带试验标记；打包目录固定隔离在 `output/dist/sm8750/nubia-np05j/UNVERIFIED_TRIAL/`，该选项拒绝 `update.json`，工作流也跳过 OTA 模块、Draft Release 与 update sync。`0xE4C00000 + 0x00400000` 即 `[0xE4C00000, 0xE5000000)` 仍只是候选 FD 窗口，不是 ABL 交接可用内存的证明；试验包不包含刷写命令，NP05J 的下一步仅可按适配记录中的临时 `fastboot boot` 检查流程进行。严格预检保持独立，`build_ready` 仍为 `false`。
+`scripts/build_np05j_firmware.sh` 默认保留 NP05J 严格预检。显式传入 `--unverified-trial` 才构建 `DXE_TRIAL`：继续使用候选 `PcdSystemMemorySize`，省略设备 DSDT、Linux 固件 DTB 和 `RamPartitionDxe`，跳过完整严格校验。中间产物放在 `nosb_debug_dxe_trial`，分发目录为 `output/dist/sm8750/nubia-np05j/DXE_TRIAL/`，不覆盖 Actions #11 的旧 PrePi 停机包。`build_ready=false`；实机观察点见 [NP05J DXE_TRIAL 记录](adaptation/nubia-np05j.md#dxe_trialprepi-之后的验证)。
 
 ## 3. 刷入与测试
 
@@ -225,7 +225,7 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 多设备自动构建、校验、模块打包与 Draft Release 由 [.github/workflows/build.yml](../.github/workflows/build.yml) 定义。触发输入参数、工具链与上游版本锁定、缓存策略以及产物汇总逻辑均以该 YAML 为准：
 
 - `prepare` 默认只选择 `release.generate_update_json=true` 的机型；显式填写 `devices` 时按所选机型解析，留空且启用 `include_all_devices` 时才包含全部验证档案。固件目标必须声明 `firmware_extract` 或具有可用的设备 `Binaries/`，否则 `prepare` 会拒绝把不完整目标加入矩阵。存在固件目标时，设备矩阵成功后才构建 `build-module`；若无固件目标，设备 job 会跳过而 `build-module` 仍可独立产出 Android OTA Bridge 模块。该 ZIP 不是设备固件镜像，不能替代设备构建产物。
-- `unverified_trial` 默认关闭；仅显式开启且 `devices` 精确选择 `sm8750/nubia-np05j`、`create_draft_release=false` 时有效。它改走 `scripts/build_np05j_firmware.sh --unverified-trial`，仅省略 NP05J DSDT 与 Linux 固件 DTB FDF 成员，并跳过严格镜像 verifier；不构建 OTA 模块、不创建 tag/Release，且 `package_release.py` 拒绝生成 `update.json`。产物仅上传为独立 `UNVERIFIED_TRIAL` Actions artifact，严格模式与其他设备路径不变。标记明确说明 `build_ready=false`、候选内存值和跳过的校验；它不是 `VERIFIED` 或发布包，也不表示启动安全。
+- `unverified_trial` 默认关闭；仅显式开启且 `devices` 精确选择 `sm8750/nubia-np05j`、`create_draft_release=false` 时有效。此路径只上传独立 `DXE_TRIAL` artifact；不构建 OTA 模块、不创建 tag/Release、不生成或同步 `update.json`。
 - 对需要私有固件种子的目标，未配置 `FW_SEED_GH_TOKEN` 时，显式选择机型或启用 Draft Release 会在 `prepare` 阶段失败；仅在 `devices` 留空且 `create_draft_release=false` 时才跳过缺少种子的目标。若因此矩阵为空，工作流只构建 OTA 模块，不会生成设备固件或 Draft Release。
 - `mu_aloha_platforms` 与关键子模块缓存：`prepare` 在 `has_targets=true` 时通过 `actions/cache/restore@v4`（`lookup-only: true`）检查键为 `mu-aloha-submods-<MU_ALOHA_COMMIT>-<hash(scripts/init_mu_submodules.sh)>` 的只读开源缓存；仅在未命中时运行 `scripts/init_mu_submodules.sh` 对 9 个顶层子模块与 6 个 `MU_BASECORE` 一级子模块执行非递归 `--depth 1` 浅克隆并提前 `save`（不含 `stuart_update` 的 `CryptoPkg/Binaries`、`Build/`、`src_overlay/` 及私有固件种子），各并行 `build` 矩阵 job 仅执行 `actions/cache/restore@v4` 复原该干净树并直接跳过 `stuart --setup`。
 - 闭源固件种子拉取：已移除仓库内闭源 `Binaries/` 追踪并声明 `firmware_extract` 的机型，会在 `build` 矩阵中通过 Actions Secret `FW_SEED_GH_TOKEN`（仅对私有种子仓库具备 `Contents: Read-only` 权限的 Fine-grained PAT）从私有种子仓库 Release（可通过 Repository Variables `FW_SEED_REPO` 与 `FW_SEED_TAG` 覆盖，默认 `<owner>/post-abl-fastboot-seeds` 与 `seeds-v1`；可选通过 `FW_SEED_PASSPHRASE` 解密 `.enc` 种子包）下载通过 `scripts/extract_dxe.py --export-seed` 导出的最小未打补丁种子归档（`seed_asset`）；NP05J 当前要求 `sm8750-nubia-np05j.tar.xz`，若资产为 `.enc` 则还需 `FW_SEED_PASSPHRASE`。种子只在临时目录完成 SHA-256 强校验与补丁提取后立即销毁，不写入 `actions/cache`；未配置 `FW_SEED_GH_TOKEN` 的外部 Fork 在 `create_draft_release=false` 且未显式指定 `devices` 时会自动跳过需种子的固件矩阵并继续构建 `build-module` 等纯开源组件。
@@ -233,9 +233,9 @@ python scripts/gpt_tool.py patch broken_gpt_main4.bin --mode fix-crc -o fixed_gp
 - 若在 `main` 分支触发并启用 `sync_update_json`，需提前在仓库 Settings -> Actions -> General 中允许工作流创建 Tag、Release 并写入分支，且 `main` 分支保护未拦截 `github-actions[bot]`。
 - 版本更新日志约定（`docs/changelog/<tag>.md`）：触发工作流且手动填写 `tag_name`（不含 `/`）时，若仓库中存在同名文件 `docs/changelog/<tag>.md`，`draft-release` 会将其内容置于 Draft Release 正文顶部（位于 `Automated CI Build` 元数据与 SHA-256 之前），并通过 `--changelog-url` 将 `update.json` 顶层 `changelog` 指向 `https://raw.githubusercontent.com/<repo>/<tag>/docs/changelog/<tag>.md`（供 KernelSU / APatch 管理器拉取纯 Markdown）；使用自动生成 tag（`vYYYY.MM.DD-<short_sha>`）或文件不存在时跳过注入，顶层 `changelog` 回退到 `main/README.md`。`pabl_fb.changelog` 与 `devices.<spec>.changelog` 始终保持指向对应的 GitHub Release 页面。触发带手动 `tag_name` 的 CI 前需先将该 changelog 文件提交并推送到目标分支。
 
-### NP05J `UNVERIFIED_TRIAL` 手动 dispatch 与验收
+### NP05J DXE_TRIAL 手动 dispatch 与验收
 
-以下只用于显式隔离的 NP05J trial，不是普通构建或发布流程。当前诊断只运行到 PrePi；打包器拒绝缺少停机标记的 FD 或内嵌 FD 不一致的镜像。该构建路径不会进入 DXE、PABL Fastboot 或 Android，仍未获准上机。本机不需要 YAML 解析器：以 GitHub Actions 页面实际显示的 workflow dispatch 表单、run 的 ref/SHA 和 job 结论为准。触发前先确认远端存在已审核的 `np05j-exp-e4c-trial` ref，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`；当前 `origin/main` 的 workflow 没有该输入，不能改用 `main`、普通构建或删掉该输入绕过门禁。本轮文档维护不推送分支、不触发 workflow。
+打包器核对 DXE 交接标记、BootShim 和内嵌 FD 一致性。触发前先确认远端 `np05j-exp-e4c-trial` 指向已审核的 DXE 提交，且 Actions 的 `Run workflow` 表单能接受 `unverified_trial`。
 
 触发前逐项确认：
 
@@ -273,7 +273,7 @@ if ($Run.status -ne 'completed' -or $Run.conclusion -ne 'success' -or
     throw 'Run status/ref/SHA/event mismatch; reject its artifact'
 }
 $PrepareJobs = @($Run.jobs | Where-Object name -eq 'Resolve Target Device Matrix')
-$BuildJobs = @($Run.jobs | Where-Object name -eq 'Build sm8750/nubia-np05j (UNVERIFIED_TRIAL)')
+$BuildJobs = @($Run.jobs | Where-Object name -eq 'Build sm8750/nubia-np05j (DXE_TRIAL)')
 $ModuleJobs = @($Run.jobs | Where-Object name -eq 'Build Android OTA Bridge Module')
 $ReleaseJobs = @($Run.jobs | Where-Object name -eq 'Tag & Publish Draft Release')
 if ($PrepareJobs.Count -ne 1 -or $PrepareJobs[0].conclusion -ne 'success' -or
@@ -289,15 +289,15 @@ if ($PrepareJobs.Count -ne 1 -or $PrepareJobs[0].conclusion -ne 'success' -or
 只下载与本次 run SHA 完全匹配的独立 artifact 到一个全新目录；不要复用旧下载目录：
 
 ```powershell
-$ArtifactName = "pabl-fb-sm8750-nubia-np05j-$ExpectedSha-UNVERIFIED_TRIAL"
+$ArtifactName = "pabl-fb-sm8750-nubia-np05j-$ExpectedSha-DXE_TRIAL"
 $ArtifactDir = Join-Path $PWD "np05j-trial-$RunId"
 if (Test-Path -LiteralPath $ArtifactDir) { throw 'Choose a new empty artifact directory' }
 gh run download $RunId --name $ArtifactName --dir $ArtifactDir
-if ($LASTEXITCODE -ne 0) { throw 'Expected UNVERIFIED_TRIAL artifact is missing' }
-$Markers = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'UNVERIFIED_TRIAL.txt')
+if ($LASTEXITCODE -ne 0) { throw 'Expected DXE_TRIAL artifact is missing' }
+$Markers = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'DXE_TRIAL.txt')
 if ($Markers.Count -ne 1) { throw 'Expected exactly one trial marker' }
 $TrialDir = $Markers[0].DirectoryName
-$Images = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter 'PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img')
+$Images = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter 'PABL-FB_NP05J_*_DXE_TRIAL.img')
 $Archives = @(Get-ChildItem -LiteralPath $TrialDir -File -Filter '*_intermediates.zip')
 if ($Images.Count -ne 1 -or $Archives.Count -ne 1) { throw 'Unexpected trial artifact contents' }
 if (@(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'update.json').Count -ne 0 -or
@@ -305,11 +305,11 @@ if (@(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -File -Filter 'update.jso
     throw 'Unexpected release/update or OTA module file in trial artifact'
 }
 $Meta = Get-Content -LiteralPath (Join-Path $TrialDir 'BUILD_META.env') -Raw
-foreach ($Required in @('BUILD_STATUS=UNVERIFIED_TRIAL','BUILD_READY=0',
+foreach ($Required in @('BUILD_STATUS=UNVERIFIED_TRIAL','TRIAL_STAGE=DXE_TRIAL','BUILD_READY=0',
     'STRICT_IMAGE_VERIFICATION=SKIPPED','RELEASE_ELIGIBLE=0')) {
     if ($Meta -notmatch [regex]::Escape($Required)) { throw "Missing metadata: $Required" }
 }
-Get-Content -LiteralPath (Join-Path $TrialDir 'UNVERIFIED_TRIAL.txt')
+Get-Content -LiteralPath (Join-Path $TrialDir 'DXE_TRIAL.txt')
 Get-FileHash -LiteralPath $Images[0].FullName -Algorithm SHA256
 ```
 
@@ -332,17 +332,18 @@ for line in (root / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
     if digest.hexdigest() != expected:
         raise SystemExit(f"SHA-256 mismatch or missing file: {name}")
     checked.add(name)
-images = list(root.glob("PABL-FB_NP05J_*_UNVERIFIED_TRIAL.img"))
+images = list(root.glob("PABL-FB_NP05J_*_DXE_TRIAL.img"))
 archives = list(root.glob("*_intermediates.zip"))
 if len(images) != 1 or len(archives) != 1:
     raise SystemExit("Expected one marked trial image and one intermediates ZIP")
-if not {"UNVERIFIED_TRIAL.txt", images[0].name, archives[0].name}.issubset(checked):
+if not {"DXE_TRIAL.txt", images[0].name, archives[0].name}.issubset(checked):
     raise SystemExit("SHA256SUMS does not cover the marker, trial image, and intermediates ZIP")
 with zipfile.ZipFile(sys.argv[2]) as archive:
     names = set(archive.namelist())
     meta = json.loads(archive.read("build_meta.json"))
 assert "verification_report.json" not in names
 assert meta["artifact_status"] == "UNVERIFIED_TRIAL"
+assert meta["trial_stage"] == "DXE_TRIAL"
 assert meta["build_ready"] is False
 assert meta["strict_image_verification"] == "SKIPPED"
 assert meta["release_eligible"] is False
@@ -351,7 +352,7 @@ assert meta["trial_uefi_fd_candidate"] == {
     "base": "0xE4C00000", "size": "0x00400000",
     "end_exclusive": "0xE5000000", "status": "UNVERIFIED_TRIAL"
 }
-assert meta["omitted_fdf_members"] == ["NP05J DSDT.aml", "NP05J Linux firmware DTB"]
+assert meta["omitted_fdf_members"] == ["NP05J DSDT.aml", "NP05J Linux firmware DTB", "RamPartitionDxe"]
 print("SHA256SUMS and UNVERIFIED_TRIAL metadata OK")
 '@ | python - $TrialDir $Archives[0].FullName
 if ($LASTEXITCODE -ne 0) { throw 'Artifact checksum/metadata check failed; reject and isolate it' }

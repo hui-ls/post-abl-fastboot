@@ -450,6 +450,16 @@ UpdateDeviceStatus (OPTION_MENU_INFO *MsgInfo, INTN Reason)
   EFI_GUID Ptype = gEfiMiscPartitionGuid;
   MemCardType CardType = UNKNOWN;
 
+#ifdef PABL_NP05J_DXE_TRIAL
+  // Keep navigation and read-only panels, without applying settings or booting.
+  if (Reason != FASTBOOT_SUBMENU_DEVINFO &&
+      Reason != FASTBOOT_SUBMENU_LOGS &&
+      Reason != FASTBOOT_SUBMENU_BACK) {
+    mWaitForKeyRelease = TRUE;
+    return;
+  }
+#endif
+
   switch (Reason) {
   case FASTBOOT_SUBMENU_REBOOT:
     mWaitForKeyRelease = TRUE;

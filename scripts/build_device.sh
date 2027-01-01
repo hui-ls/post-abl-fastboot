@@ -118,7 +118,7 @@ if [ "${PABL_NP05J_UNVERIFIED_TRIAL:-0}" = "1" ]; then
         echo "ERROR: UNVERIFIED_TRIAL is restricted to sm8750/nubia-np05j." >&2
         exit 1
     fi
-    echo "UNVERIFIED_TRIAL: PcdSystemMemorySize candidate=${PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE:-unset}; DSDT/Linux DTB FDF members omitted; strict image verifier skipped."
+    echo "DXE_TRIAL: PcdSystemMemorySize candidate=${PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE:-unset}; DSDT/Linux DTB and RamPartitionDxe omitted; strict image verifier skipped."
 fi
 echo "Using LLVM toolchain: $("${CLANG_BIN%/}/clang" --version | head -n 1)"
 echo "Using Python venv: $(which python3) ($(python3 --version))"
@@ -355,6 +355,18 @@ else
         cp -au "${REPO_WIN}/src_overlay/." .
         rm -rf "${MU_DIR}/patches"
     fi
+fi
+
+if [ "${PABL_NP05J_UNVERIFIED_TRIAL:-0}" = "1" ]; then
+    platform_pei="Silicon/QC/${CFG_SILICON}/QcomPkg/PlatformPei/PlatformPeiLib.c"
+    old_fv_base='UINTN Data3 = 0xFF300000;'
+    new_fv_base='UINTN Data3 = (UINTN)PcdGet64(PcdFvBaseAddress);'
+    # The Sm8850 seed advertises the shared FD address in its FV HOB.
+    if ! grep -Fq "${old_fv_base}" "${platform_pei}"; then
+        echo "ERROR: Unexpected FV HOB source in ${platform_pei}; review the locked silicon seed." >&2
+        exit 1
+    fi
+    sed -i "s/${old_fv_base}/${new_fv_base}/" "${platform_pei}"
 fi
 
 # Overlay untracked local extracted DXE middleware cache (if present) without dirtying src_overlay/.

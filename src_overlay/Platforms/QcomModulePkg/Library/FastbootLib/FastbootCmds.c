@@ -3954,6 +3954,11 @@ FastbootCmdsInit (VOID)
 
   /* Get the Max/Min download size for low memory */
   GetBufferSize (&MaxBufferSize, &MinBufferSize);
+#ifdef PABL_NP05J_DXE_TRIAL
+  // getvar does not need the normal 64 MiB minimum download buffer.
+  MaxBufferSize = 1024 * 1024;
+  MinBufferSize = MaxBufferSize;
+#endif
 
   /* Allocate buffer used to store images passed by the download command */
   GetMaxAllocatableMemory (&MaxDownLoadSize);
@@ -7028,6 +7033,13 @@ AcceptCmd (IN UINT64 Size, IN CHAR8 *Data)
     Size = MAX_FASTBOOT_COMMAND_SIZE;
   Data[Size] = '\0';
 
+#ifdef PABL_NP05J_DXE_TRIAL
+  if (AsciiStrnCmp (Data, "getvar:", sizeof ("getvar:") - 1) != 0) {
+    FastbootFail ("DXE_TRIAL: getvar only");
+    return;
+  }
+#endif
+
   DEBUG ((EFI_D_INFO, "Handling Cmd: %a\n", Data));
 
   if (!IsDisableParallelDownloadFlash ()) {
@@ -7790,6 +7802,9 @@ FastbootCommandSetup (IN VOID *Base, IN UINT64 Size)
   FastbootPublishVar ("pabl-fb-version", PABL_FB_VERSION_NAME);
   FastbootPublishVar ("pabl-fb-version-code", PABL_FB_VERSION_CODE_STR);
   FastbootPublishVar ("pabl-fb-device", PABL_FB_DEVICE_SPEC);
+#ifdef PABL_NP05J_DXE_TRIAL
+  FastbootPublishVar ("pabl-fb-trial", "DXE_TRIAL");
+#endif
   BatterySocOk = TargetBatterySocOk (&BatteryVoltage);
   AsciiSPrint (StrBatteryVoltage, sizeof (StrBatteryVoltage), "%d",
                BatteryVoltage);

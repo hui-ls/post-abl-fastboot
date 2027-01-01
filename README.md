@@ -191,7 +191,7 @@ python3 scripts/verify_rebuilt_images.py --device-spec sm8750/lenovo-tb522
 - [新设备适配完整指南](docs/adaptation/new-device-guide.md)：新机型解包、内存映射、DXE 补丁逆向、声明式建档与 OTA 桥接配置全流程。
 - [联想设备适配速查](docs/adaptation/lenovo.md)：联想机型能力开关矩阵（含 TB522FU 与 TB710FU 差异）、DXE 适配要点与校验命令。
 - [小米设备适配速查](docs/adaptation/xiaomi.md)：Xiaomi 15 Pro（`haotian`）、Xiaomi 15（`dada`）、Redmi K90 Ultra（`warsaw`）与 Xiaomi 12S（`mayfly`，非 NO_AVB 参考实现）的内存映射、电量计与 DXE 补丁及实机验证记录。
-- [努比亚 NP05J 读回基线、移植草案与回退核对](docs/adaptation/nubia-np05j.md)：未验证输入门禁、`UNVERIFIED_TRIAL` 临时启动检查与回退说明；试验产物不得发布或刷写。
+- [努比亚 NP05J 读回基线、移植草案与回退核对](docs/adaptation/nubia-np05j.md)：`DXE_TRIAL` 的屏幕和 USB 观察点，以及旧 PrePi 诊断记录；试验产物不进入发布。
 - [一加设备适配速查](docs/adaptation/oneplus.md)：适配文档骨架。
 - [平台适配与底层补丁](docs/platform-adaptation.md)：内存映射、高分屏帧缓冲适配、Post-ABL DXE 驱动补丁与多硅片厂商解耦架构。
 - [启动流程、菜单与分区状态管理](docs/boot-and-partition-management.md)：BDS 启动链路、PMIC 定向重启、`misc` 持久化标志、VerifiedBoot 状态与 A/B 槽位保护。

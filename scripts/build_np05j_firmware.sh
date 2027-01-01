@@ -14,8 +14,8 @@ Usage: bash scripts/build_np05j_firmware.sh [--unverified-trial] [--system-memor
 
 Runs only the NP05J firmware target (clean nosb_debug build). Strict mode
 still requires every NP05J evidence gate and runs the full image verifier.
-The explicit --unverified-trial mode is a separate, NP05J-only experiment:
-it omits only the NP05J DSDT and Linux firmware DTB FDF members, uses a
+The explicit --unverified-trial mode builds the NP05J-only DXE_TRIAL:
+it omits the NP05J DSDT, Linux firmware DTB and RamPartitionDxe FDF members, uses a
 trial-only PcdSystemMemorySize candidate, and skips strict image verification.
 It never builds ota_module, creates a Draft Release, or syncs update.json.
 
@@ -66,7 +66,7 @@ fi
 if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
     export PABL_NP05J_UNVERIFIED_TRIAL=1
     export PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE="${SYSTEM_MEMORY_SIZE}"
-    echo "UNVERIFIED_TRIAL: only NP05J DSDT.aml and Linux firmware DTB FDF members will be omitted; no replacement files are generated."
+    echo "DXE_TRIAL: NP05J DSDT.aml, Linux firmware DTB and RamPartitionDxe FDF members will be omitted."
     echo "UNVERIFIED_TRIAL: PcdSystemMemorySize candidate=${SYSTEM_MEMORY_SIZE} (not validated for NP05J)."
 fi
 
@@ -282,6 +282,21 @@ missing_overlay = [rel for rel in required_overlay if not (overlay / rel).is_fil
 if missing_overlay:
     errors.append("missing NP05J overlay files: " + ", ".join(missing_overlay))
 if unverified_trial:
+    for rel in ("APRIORI.inc", "DXE.dsc.inc", "DXE.inc"):
+        manifest_path = overlay / rel
+        if not manifest_path.is_file():
+            continue
+        entries = {
+            line.strip().split("/")[-1]
+            for line in manifest_path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        required_dx = {
+            "DisplayDxe.inf", "ButtonsDxe.inf", "UsbPwrCtrlDxe.inf",
+            "UsbfnDwc3Dxe.inf", "UsbConfigDxe.inf", "NubiaBoardDxe.inf",
+        }
+        if missing := required_dx - entries:
+            errors.append(f"DXE_TRIAL: missing drivers in {rel}: {', '.join(sorted(missing))}")
     pcd_path = overlay / "PcdsFixedAtBuild.dsc.inc"
     pcd_text = pcd_path.read_text(encoding="utf-8") if pcd_path.is_file() else ""
     if not re.search(
@@ -349,6 +364,9 @@ fi
 export BUILD_TARGET=DEBUG
 export BUILD_FLAVOR=nosb
 export BUILD_VARIANT=nosb_debug
+if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
+    export BUILD_VARIANT=nosb_debug_dxe_trial
+fi
 export GENERATE_UPDATE_JSON=0
 export EXPORT_PATCH=0
 bash "${SCRIPT_DIR}/build.sh" \
@@ -356,7 +374,7 @@ bash "${SCRIPT_DIR}/build.sh" \
     --clean \
     --fail-fast
 
-PRODUCT_OUT="${REPO_ROOT}/output/target/product/sm8750/${DEVICE}/nosb_debug"
+PRODUCT_OUT="${REPO_ROOT}/output/target/product/sm8750/${DEVICE}/${BUILD_VARIANT}"
 IMAGE="${PRODUCT_OUT}/images/uefi_np05j_nosb_v4.img"
 FD="${PRODUCT_OUT}/intermediates/SM8750_EFI_NP05J_NOSB.fd"
 if [ ! -s "${IMAGE}" ] || [ ! -s "${FD}" ]; then
@@ -371,13 +389,13 @@ if [ "${FD_SIZE}" -ne 4194304 ]; then
 fi
 
 if [ "${UNVERIFIED_TRIAL}" -eq 1 ]; then
-    TRIAL_IMAGE="${PRODUCT_OUT}/images/uefi_np05j_nosb_v4_UNVERIFIED_TRIAL.img"
-    TRIAL_FD="${PRODUCT_OUT}/intermediates/SM8750_EFI_NP05J_NOSB_UNVERIFIED_TRIAL.fd"
+    TRIAL_IMAGE="${PRODUCT_OUT}/images/uefi_np05j_nosb_v4_DXE_TRIAL.img"
+    TRIAL_FD="${PRODUCT_OUT}/intermediates/SM8750_EFI_NP05J_NOSB_DXE_TRIAL.fd"
     mv -f "${IMAGE}" "${TRIAL_IMAGE}"
     mv -f "${FD}" "${TRIAL_FD}"
     IMAGE="${TRIAL_IMAGE}"
     FD="${TRIAL_FD}"
-    "${PYTHON}" - "${PRODUCT_OUT}/UNVERIFIED_TRIAL_BUILD.json" "${SYSTEM_MEMORY_SIZE}" <<'PY'
+    "${PYTHON}" - "${PRODUCT_OUT}/DXE_TRIAL_BUILD.json" "${SYSTEM_MEMORY_SIZE}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -386,6 +404,7 @@ meta_path = Path(sys.argv[1])
 memory_size = int(sys.argv[2], 0)
 meta = {
     "artifact_status": "UNVERIFIED_TRIAL",
+    "trial_stage": "DXE_TRIAL",
     "build_ready": False,
     "strict_image_verification": "SKIPPED",
     "trial_system_memory_size_candidate": f"0x{memory_size:X}",
@@ -398,6 +417,7 @@ meta = {
     "omitted_fdf_members": [
         "NP05J DSDT.aml",
         "NP05J Linux firmware DTB",
+        "RamPartitionDxe",
     ],
 }
 meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")

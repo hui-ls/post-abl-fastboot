@@ -24,7 +24,7 @@ on:
         required: false
         default: false
       unverified_trial:
-        description: "Run the NP05J-only UNVERIFIED_TRIAL build; requires devices=sm8750/nubia-np05j and create_draft_release=false"
+        description: "Run the NP05J-only DXE_TRIAL build; requires devices=sm8750/nubia-np05j and create_draft_release=false"
         type: boolean
         required: false
         default: false
@@ -242,7 +242,7 @@ jobs:
           key: mu-aloha-submods-${{ env.MU_ALOHA_COMMIT }}-${{ hashFiles('scripts/init_mu_submodules.sh') }}
 
   build:
-    name: Build ${{ matrix.target.spec }}${{ inputs.unverified_trial && ' (UNVERIFIED_TRIAL)' || '' }}
+    name: Build ${{ matrix.target.spec }}${{ inputs.unverified_trial && ' (DXE_TRIAL)' || '' }}
     needs: [prepare]
     if: needs.prepare.outputs.has_targets == 'true'
     runs-on: ubuntu-24.04
@@ -383,7 +383,7 @@ jobs:
             --device "${{ matrix.target.spec }}" \
             --firmware "${SEED_PATH}"
 
-      - name: Clean build NP05J UNVERIFIED_TRIAL image
+      - name: Clean build NP05J DXE_TRIAL image
         if: inputs.unverified_trial == true
         run: bash scripts/build_np05j_firmware.sh --unverified-trial --system-memory-size 0x300000000
 
@@ -410,7 +410,6 @@ jobs:
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           PACKAGE_ARGS=(
             --device-spec "${{ matrix.target.spec }}"
-            --variant nosb_debug
             --build-date "${{ needs.prepare.outputs.build_date }}"
             --llvm-version "${LLVM_VER}"
             --gcc-version "${GCC_VER}"
@@ -421,9 +420,6 @@ jobs:
             PACKAGE_ARGS+=(
               --unverified-trial
               --trial-system-memory-size 0x300000000
-              --image-name uefi_np05j_nosb_v4_UNVERIFIED_TRIAL.img
-              --dist-dir "output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL"
-              --meta-out "output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL/BUILD_META.env"
             )
           else
             PACKAGE_ARGS+=(
@@ -432,19 +428,19 @@ jobs:
           fi
           python3 scripts/package_release.py "${PACKAGE_ARGS[@]}"
           if [[ "${UNVERIFIED_TRIAL}" == "true" ]]; then
-            DIST_DIR="output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL"
+            DIST_DIR="output/dist/${{ matrix.target.spec }}/DXE_TRIAL"
           else
             DIST_DIR="output/dist/${{ matrix.target.spec }}"
           fi
           ls -lh "${DIST_DIR}/"
           cat "${DIST_DIR}/SHA256SUMS.txt"
 
-      - name: Upload UNVERIFIED_TRIAL artifact
+      - name: Upload DXE_TRIAL artifact
         if: inputs.unverified_trial == true
         uses: actions/upload-artifact@v4
         with:
-          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}-UNVERIFIED_TRIAL
-          path: output/dist/${{ matrix.target.spec }}/UNVERIFIED_TRIAL
+          name: pabl-fb-${{ matrix.target.slug }}-${{ github.sha }}-DXE_TRIAL
+          path: output/dist/${{ matrix.target.spec }}/DXE_TRIAL
           retention-days: 30
           if-no-files-found: error
 

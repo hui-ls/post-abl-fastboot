@@ -40,7 +40,9 @@ READ_LOCK_STATUS   = TRUE
 
   !include $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/APRIORI.inc
   INF AndromedaPkg/Driver/SimpleFbDxe/SimpleFbDxe.inf
+!ifndef PABL_NP05J_UNVERIFIED_TRIAL
   INF AndromedaPkg/Driver/RamPartitionDxe/RamPartitionDxe.inf
+!endif
   !include $(PACKAGE_NAME)/Device/$(TARGET_DEVICE)/DXE.inc
 
   # Secure Boot Key Enroll

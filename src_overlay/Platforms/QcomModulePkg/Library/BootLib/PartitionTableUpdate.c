@@ -2075,6 +2075,10 @@ GetActiveSlot (Slot *ActiveSlot)
   }
 
   if (IsSuffixEmpty (ActiveSlot) == TRUE) {
+#ifdef PABL_NP05J_DXE_TRIAL
+    // Read-only callers must not initialize a default slot in the diagnostic.
+    return EFI_NOT_FOUND;
+#endif
     /* Check for first boot and set default slot */
     /* For First boot all A/B attributes for the slot would be 0 */
     UINT64 BootPriority = 0;

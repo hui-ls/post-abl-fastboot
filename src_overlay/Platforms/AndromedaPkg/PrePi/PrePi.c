@@ -197,11 +197,10 @@ PrePiMain (
     DEBUG ((EFI_D_INFO, "PrePi: enter MemoryPeim (base=0x%lx size=0x%lx)\n", (UINT64)UefiMemoryBase, (UINT64)UefiMemorySize));
   }
   Status = MemoryPeim (UefiMemoryBase, UefiMemorySize);
-#ifdef PABL_NP05J_PREPI_ONLY
-  // Halt before PlatformPeim and DXE: no storage drivers or LinuxLoader may run.
+#ifdef PABL_NP05J_DXE_TRIAL
   CharCount = AsciiSPrint (
                 Buffer, sizeof (Buffer),
-                "NP05J UNVERIFIED_TRIAL: MemoryPeim=%r; halted before DXE\r\n",
+                "NP05J DXE_TRIAL: MemoryPeim=%r\r\n",
                 Status
                 );
 #if defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
@@ -209,9 +208,6 @@ PrePiMain (
 #else
   SerialPortWrite ((UINT8 *)Buffer, CharCount);
 #endif
-  for (;;) {
-    CpuDeadLoop ();
-  }
 #endif
   ASSERT_EFI_ERROR (Status);
   if (FixedPcdGetBool (PcdPablEarlyVerboseScreenLog)) {
@@ -305,6 +301,11 @@ PeiContinueBoot(VOID* ARGS)
   // Assume the FV that contains the SEC (our code) also contains a compressed FV.
   Status = DecompressFirstFv ();
   ASSERT_EFI_ERROR (Status);
+
+#if defined(PABL_NP05J_DXE_TRIAL) && defined(USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1)
+  STATIC CHAR8 DxeMessage[] = "NP05J DXE_TRIAL: loading DXE core\r\n";
+  SerialPortWriteCritical ((UINT8 *)DxeMessage, sizeof (DxeMessage) - 1);
+#endif
 
   // Load the DXE Core and transfer control to it
   Status = LoadDxeCoreFromFv (NULL, 0);

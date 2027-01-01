@@ -4,6 +4,20 @@
 
 ## NP05J 移植草案变更清单
 
+### DXE_TRIAL：PrePi 之后的验证
+
+按设备所有者记录，Actions #11 / `80d8352` 的 `UNVERIFIED_TRIAL` 经原厂 ABL 启动后，屏幕显示 `MemoryPeim=Success; halted before DXE`；恢复原厂 `boot_b` 后已进入系统。该结果验证的是旧包的 PrePi 观察点，下面原有 `UNVERIFIED_TRIAL` 命令、路径和矩阵仅作历史记录。
+
+下一版使用同一 `unverified_trial` 构建输入，独立产出 `DXE_TRIAL` artifact，详见[云端验收](../build-and-flashing.md#np05j-dxe_trial-手动-dispatch-与验收)。保留旧包内存裁剪和 `2400×1504` 显示配置。为保持保留区边界，`RamPartitionDxe` 本轮不调度；FV HOB 地址跟随 NP05J 的 `PcdFvBaseAddress`。保留 NP05J 基线中的 `DisplayDxe`、`ButtonsDxe`、`UsbPwrCtrlDxe`、`UsbfnDwc3Dxe`、`UsbConfigDxe` 和 `NubiaBoardDxe`，不移植其他机型的触控或 GPIO 映射。
+
+分阶段记录实际观察：
+
+1. 黄色 `NP05J DXE_TRIAL: MemoryPeim=Success`，随后出现 `NP05J DXE_TRIAL: loading DXE core`。第二行表示将加载 DXE Core，尚不表示 DXE 已启动。
+2. 屏幕出现 PABL-FB Fastboot 菜单，音量键能移动选中项。触控没有 NP05J 映射证据，不作为本轮通过条件。
+3. USB 枚举为 Fastboot（预期 VID:PID `18D1:D00D`）；同一序列号的 `getvar pabl-fb-device` 返回 `sm8750/nubia-np05j`，`getvar pabl-fb-trial` 返回 `DXE_TRIAL`。USB 命令仅接受 `getvar`；菜单仅允许导航和查看只读面板。闭源 DXE 的运行时副作用仍未验证。
+
+任一阶段缺失时记录最后可见信号；`build_ready=false`，不将云端构建成功视为实机验证。
+
 草案基线固定为 `np05j-exp-e4c @ 1257f4c5b0145aa8d7335302ffd467c30918fd3d`。以下是按 `lenovo-tb522.json` 的声明式区块整理的审阅清单，不代表 NP05J 已具备构建或试机条件。所有未完成项均标为 `DRAFT_UNVERIFIED / TODO`；不从 TB522 填入机型专属地址、PCD、OEM 能力或 DXE 补丁值。
 
 | 草案范围 | 本次处理 | 未关闭项 / 禁止推断 |

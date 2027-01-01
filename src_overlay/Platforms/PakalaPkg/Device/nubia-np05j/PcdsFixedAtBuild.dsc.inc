@@ -12,6 +12,7 @@
   # unassigned; any upstream default is not NP05J evidence.
 !ifdef PABL_NP05J_UNVERIFIED_TRIAL
   gArmTokenSpaceGuid.PcdSystemMemorySize|$(PABL_NP05J_TRIAL_SYSTEM_MEMORY_SIZE)
+  gQcomTokenSpaceGuid.PcdPablNoAvbSupported|FALSE
 !endif
 
   # PcdMipiFrameBufferPixelBpp, device SMBIOS identity, OEM capability flags,
@@ -32,5 +33,5 @@
 
 !ifdef PABL_NP05J_UNVERIFIED_TRIAL
 [BuildOptions.common]
-  *_*_*_CC_FLAGS = -DPABL_NP05J_PREPI_ONLY
+  *_*_*_CC_FLAGS = -DPABL_NP05J_DXE_TRIAL
 !endif

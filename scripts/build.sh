@@ -334,7 +334,7 @@ for i in "${!RESOLVED_TARGETS[@]}"; do
     kind="${RESOLVED_KINDS[$i]}"
     log_name="${target//\//_}.log"
     if [ "${TRIAL_MODE}" = "1" ]; then
-        log_name="sm8750_nubia-np05j_UNVERIFIED_TRIAL.log"
+        log_name="sm8750_nubia-np05j_DXE_TRIAL.log"
     fi
     log_file="${LOG_DIR}/${log_name}"
 

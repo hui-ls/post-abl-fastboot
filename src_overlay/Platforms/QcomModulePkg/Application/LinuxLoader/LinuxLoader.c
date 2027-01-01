@@ -538,6 +538,18 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
   StackGuardChkSetup ();
 
+#ifdef PABL_NP05J_DXE_TRIAL
+  // Read the identity and partition metadata needed by the menu and getvar.
+  // Do not run one-shot, GPT success marking, recovery or Android/ESP boot.
+  ConnectAllBlockDevices ();
+  DeviceInfoInit ();
+  if (!EFI_ERROR (EnumeratePartitions ())) {
+    UpdatePartitionEntries ();
+  }
+  BoardInit ();
+  goto fastboot;
+#endif
+
   BootStatsSetTimeStamp (BS_BL_START);
   T0 = GetTimerCountms ();
 
@@ -802,7 +814,9 @@ LinuxLoaderEntry (IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 
 fastboot:
   {
+#ifndef PABL_NP05J_DXE_TRIAL
     BOOLEAN FastbootLogFlushed = FALSE;
+#endif
     while (TRUE) {
       ClearBootToEspRequest ();
       ClearBootToAndroidRequest ();
@@ -813,10 +827,12 @@ fastboot:
         PablGhWdogDisarm ();
         DEBUG ((EFI_D_WARN, "LinuxLoader: HW WDOG guard disarmed for Fastboot UI\n"));
       }
+#ifndef PABL_NP05J_DXE_TRIAL
       if (!FastbootLogFlushed) {
         FlushMuRingLogToLogFs ("fastboot-init");
         FastbootLogFlushed = TRUE;
       }
+#endif
       Status = FastbootInitialize ();
     if (IsBootToEspRequested ()) {
       ClearBootToEspRequest ();
