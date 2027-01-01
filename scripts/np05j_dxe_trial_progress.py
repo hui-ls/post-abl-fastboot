@@ -1,4 +1,4 @@
-"""Insert DXE Core progress messages only for the duration of a trial build."""
+"""Insert DXE Core diagnostics only for the duration of a trial build."""
 
 from contextlib import ExitStack, contextmanager
 import os
@@ -28,6 +28,50 @@ MARKER_MACRO = r"""#ifdef PABL_NP05J_DXE_TRIAL
 #define NP05J_DXE_TRIAL_MARK(Message)  ((VOID)0)
 #endif
 
+"""
+
+
+DISPATCH_TRACE = r"""#ifdef PABL_NP05J_DXE_TRIAL
+#include <Library/Np05jDxeTrialDiagnostics.h>
+#define NP05J_DXE_TRIAL_DISPATCH_IMAGE(Driver) \
+  Np05jDxeTrialStartImage ((Driver)->ImageHandle, &(Driver)->FileName)
+#else
+#define NP05J_DXE_TRIAL_DISPATCH_IMAGE(Driver) \
+  CoreStartImage ((Driver)->ImageHandle, NULL, NULL)
+#endif
+
+"""
+
+IMAGE_TRACE = """#ifdef PABL_NP05J_DXE_TRIAL
+#include <Library/Np05jDxeTrialDiagnostics.h>
+
+EFI_STATUS
+EFIAPI
+Np05jDxeTrialStartImage (
+  IN EFI_HANDLE      ImageHandle,
+  IN CONST EFI_GUID  *FileGuid
+  )
+{
+  LOADED_IMAGE_PRIVATE_DATA  *Image;
+  EFI_STATUS                 Status;
+  UINT64                     Number;
+  UINT64                     Sp;
+
+  // Use the loader's relocated addresses, without reading image bytes.
+  Image = CoreLoadedImageInfo (ImageHandle);
+  __asm__ __volatile__ ("mov %0, sp" : "=r" (Sp) :: "memory");
+  Number = Np05jDxeTrialRecordStart (
+             FileGuid,
+             (Image != NULL) ? (UINTN)Image->Info.ImageBase : 0,
+             (Image != NULL) ? (UINTN)Image->EntryPoint : 0,
+             Sp
+             );
+  Status = CoreStartImage (ImageHandle, NULL, NULL);
+  __asm__ __volatile__ ("mov %0, sp" : "=r" (Sp) :: "memory");
+  Np05jDxeTrialRecordDone (Number, Status, Sp);
+  return Status;
+}
+#endif
 """
 
 
@@ -62,13 +106,17 @@ def function_body(text: str, name: str, source: Path) -> re.Match:
     return require_one(text, pattern, f"{source}: {name}")
 
 
-def add_markers(text: str, markers: list[tuple[int, str]]) -> str:
+def add_before_includes(text: str, addition: str) -> str:
     include = re.search(r"^#include[ \t]", text, re.MULTILINE)
     if include is None:
-        raise ValueError("Expected a DXE Core source include before adding markers")
+        raise ValueError("Expected a DXE Core source include before adding diagnostics")
+    return text[:include.start()] + addition + text[include.start():]
+
+
+def add_markers(text: str, markers: list[tuple[int, str]]) -> str:
     for offset, label in reversed(markers):
         text = text[:offset] + f'  NP05J_DXE_TRIAL_MARK ("{label}");\n' + text[offset:]
-    return text[:include.start()] + MARKER_MACRO + text[include.start():]
+    return add_before_includes(text, MARKER_MACRO)
 
 
 def mark_dxe_main(text: str, source: Path) -> tuple[str, str | None]:
@@ -131,10 +179,37 @@ def mark_memory_ready(text: str, source: Path) -> str:
     return add_markers(text, [(line_start, "3/4 memory services ready")])
 
 
+def mark_dispatcher(text: str, source: Path) -> str:
+    function = function_body(mask_non_code(text), "CoreDispatcher", source)
+    start = function.start("body")
+    site = f"{source}: CoreDispatcher driver CoreStartImage"
+    call = require_one(
+        function["body"],
+        r"\bCoreStartImage\s*\(\s*(?P<driver>[A-Za-z_]\w*)\s*->\s*ImageHandle\s*,\s*NULL\s*,\s*NULL\s*\)",
+        site, first_line=text.count("\n", 0, start) + 1,
+    )
+    begin, end = start + call.start(), start + call.end()
+    if re.search(r"^[ \t]*#", text[begin:end], re.MULTILINE):
+        raise AnchorError(f"{site}: cannot wrap a call containing preprocessor directives")
+    # Substitute only the call expression, preserving the surrounding control flow.
+    patched = text[:begin] + f"NP05J_DXE_TRIAL_DISPATCH_IMAGE ({call['driver']})" + text[end:]
+    return add_before_includes(patched, DISPATCH_TRACE)
+
+
+def mark_image_start(text: str, source: Path) -> str:
+    # Keep access to CoreLoadedImageInfo local to the loader's translation unit.
+    end = function_body(mask_non_code(text), "CoreStartImage", source).end()
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        return text + "\n\n" + IMAGE_TRACE
+    return text[:line_end + 1] + "\n" + IMAGE_TRACE + text[line_end + 1:]
+
+
 def declare_dependencies(text: str) -> str:
     for section, entry in (
         ("Packages", "AndromedaPkg/AndromedaPkg.dec"),
         ("LibraryClasses", "SerialPortLib"),
+        ("LibraryClasses", "DefaultExceptionHandlerLib"),
     ):
         header = require_one(text, rf"^\[{section}\][ \t]*\n", f"DxeMain.inf [{section}]")
         rest = text[header.end():]
@@ -167,7 +242,7 @@ def stage_source(path: Path, original: bytes, patched: bytes):
 def read_source(path: Path) -> tuple[bytes, str]:
     original = path.read_bytes()
     text = original.decode("utf-8").replace("\r\n", "\n")
-    if "NP05J_DXE_TRIAL_MARK" in text:
+    if "NP05J_DXE_TRIAL_MARK" in text or "Np05jDxeTrialDiagnostics.h" in text:
         raise ValueError(f"{path}: already contains DXE_TRIAL markers; expected unmodified source")
     return original, text
 
@@ -206,6 +281,13 @@ def main(command: list[str]) -> int:
             file=sys.stderr,
             flush=True,
         )
+    for name, transform in (
+        ("Dispatcher/Dispatcher.c", mark_dispatcher),
+        ("Image/Image.c", mark_image_start),
+    ):
+        path = core / name
+        original, text = read_source(path)
+        edits.append((path, original, transform(text, path).encode("utf-8")))
     original_inf, inf_text = read_source(inf)
     patched_inf = declare_dependencies(inf_text).encode("utf-8")
     if patched_inf != original_inf:

@@ -157,6 +157,8 @@ python scripts/package_release.py --device-spec sm8750/lenovo-tb522 --generate-u
 
 DXE_TRIAL 的四个 DXE Core 进度标记默认都要求锚点通过校验。若无法确认内存服务调用的位置或唯一的成功返回位置，可用 `PABL_NP05J_TRIAL_ALLOW_MISSING_MEMORY_MARKER=1 bash scripts/build_np05j_firmware.sh --unverified-trial`。此设置仍检查内存锚点；仅在检查失败时输出带文件路径的警告、略过 `3/4 memory services ready`，并保留其余三个标记继续构建。其他锚点及编译失败仍会中止；产物继续使用独立的 DXE_TRIAL 命名。
 
+调度诊断通过同一包装脚本临时注入 `Dispatcher.c`、`Image.c`，与原有进度标记和 `DxeMain.inf` 一起在构建子进程退出后按原始字节还原。调度锚点仍须通过校验；内存标记的降级开关只影响 `3/4`。离线单测：`python -B -m unittest discover -s scripts/tests -v`；记录覆盖测试在可用的本机 C 编译器上运行，不执行 EDK2 构建。
+
 ## 3. 刷入与测试
 
 > [!IMPORTANT]
