@@ -200,15 +200,16 @@ EnterTrialDxeCore (
   )
 {
   typedef VOID (EFIAPI *DXE_ENTRY)(VOID *HobStart);
-  CHAR8  Buffer[100];
+  CHAR8  Buffer[128];
   UINTN  Length;
   UINT64 StackPointer;
+  UINT64 StackSelect;
 
-  __asm__ __volatile__ ("mov %0, sp" : "=r" (StackPointer));
+  __asm__ __volatile__ ("mov %0, sp\n\tmrs %1, SPSel" : "=r" (StackPointer), "=r" (StackSelect));
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
-             "NP05J DXE_TRIAL: switched stack (SP=0x%lx)\r\n",
-             StackPointer
+             "NP05J DXE_TRIAL: switched stack (SP=0x%lx) SPSel=%u HOB=0x%lx\r\n",
+             StackPointer, (UINT32)StackSelect, (UINT64)(UINTN)HobList
              );
   WriteTrialMessage (Buffer, Length);
 
@@ -307,8 +308,9 @@ StartTrialDxeCore (
     return Status;
   }
   if ((ImageBase < HobList->EfiMemoryBottom) || (ImageBase >= StackBase) ||
-      (ImageSize > StackBase - ImageBase) || (Entry == 0) || (Entry < ImageBase) ||
-      (Entry - ImageBase >= ImageSize) || ((Entry & 3U) != 0)) {
+      (ImageSize < sizeof (UINT32)) || (ImageSize > StackBase - ImageBase) ||
+      (Entry == 0) || (Entry < ImageBase) ||
+      (Entry - ImageBase > ImageSize - sizeof (UINT32)) || ((Entry & 3U) != 0)) {
     return EFI_COMPROMISED_DATA;
   }
   ImageEnd = ImageBase + ImageSize;
@@ -337,6 +339,12 @@ StartTrialDxeCore (
              Buffer, sizeof (Buffer),
              "NP05J DXE_TRIAL: DXE base=0x%lx entry=0x%lx stack=0x%lx\r\n",
              ImageBase, Entry, (UINT64)StackBase
+             );
+  WriteTrialMessage (Buffer, Length);
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: FV end=0x%lx DXE end=0x%lx entry insn=%08x\r\n",
+             FvEnd, ImageEnd, *(CONST UINT32 *)(UINTN)Entry
              );
   WriteTrialMessage (Buffer, Length);
 

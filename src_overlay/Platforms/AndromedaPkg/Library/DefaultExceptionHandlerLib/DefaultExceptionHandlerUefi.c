@@ -8,6 +8,7 @@
 
 #include <Uefi.h>
 #include <Library/PeCoffGetEntryPointLib.h>
+#include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
 
 #include <Guid/DebugImageInfoTable.h>
@@ -34,13 +35,18 @@ GetImageName (
   )
 {
   EFI_STATUS                         Status;
-  EFI_DEBUG_IMAGE_INFO_TABLE_HEADER  *DebugTableHeader;
+  EFI_DEBUG_IMAGE_INFO_TABLE_HEADER  *DebugTableHeader = NULL;
   EFI_DEBUG_IMAGE_INFO               *DebugTable;
   UINTN                              Entry;
   CHAR8                              *Address;
 
+  // DXE installs its vectors before its UEFI table library is initialized.
+  if (gST == NULL || gST->ConfigurationTable == NULL) {
+    return NULL;
+  }
+
   Status = EfiGetSystemConfigurationTable (&gEfiDebugImageInfoTableGuid, (VOID **)&DebugTableHeader);
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) || DebugTableHeader == NULL) {
     return NULL;
   }
 

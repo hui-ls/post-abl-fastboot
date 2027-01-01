@@ -71,6 +71,7 @@ ExcPrint (
   }
 }
 
+#ifndef PABL_NP05J_DXE_TRIAL
 STATIC
 BOOLEAN
 IsSafeRamPointer (
@@ -109,6 +110,7 @@ IsSafeRamPointer (
 
   return FALSE;
 }
+#endif
 
 STATIC
 VOID
@@ -224,6 +226,7 @@ DescribeExceptionSyndrome (
   ExcPrint ("%a\n", Message);
 }
 
+#ifndef PABL_NP05J_DXE_TRIAL
 STATIC
 CONST CHAR8 *
 BaseName (
@@ -245,6 +248,61 @@ BaseName (
 
   return Str;
 }
+#endif
+
+#ifdef PABL_NP05J_DXE_TRIAL
+STATIC
+VOID
+ReportTrialException (
+  IN CONST CHAR8                       *Name,
+  IN CONST EFI_SYSTEM_CONTEXT_AARCH64  *Regs
+  )
+{
+  UINT64  CurrentEl;
+  UINT64  HandlerSp;
+  UINT64  Elr;
+  UINT64  Spsr;
+  UINT64  Esr;
+  UINT64  Far;
+  UINT64  Vbar;
+  UINT64  Ttbr0;
+
+  // Capture the hardware record before any logging. For an ELxh fault the
+  // AArch64 vector runs on SP_EL0; its handler SP is not the saved fault SP.
+  __asm__ __volatile__ ("mrs %0, CurrentEL\n\tmov %1, sp" : "=r" (CurrentEl), "=r" (HandlerSp));
+  if (CurrentEl == 4) {
+    __asm__ __volatile__ (
+      "mrs %0, elr_el1\n\tmrs %1, spsr_el1\n\tmrs %2, esr_el1\n\tmrs %3, far_el1\n\t"
+      "mrs %4, vbar_el1\n\tmrs %5, ttbr0_el1"
+      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0)
+      );
+  } else if (CurrentEl == 8) {
+    __asm__ __volatile__ (
+      "mrs %0, elr_el2\n\tmrs %1, spsr_el2\n\tmrs %2, esr_el2\n\tmrs %3, far_el2\n\t"
+      "mrs %4, vbar_el2\n\tmrs %5, ttbr0_el2"
+      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0)
+      );
+  } else {
+    ExcPrint ("[DXE_TRIAL] Unsupported exception level\n");
+    return;
+  }
+
+  // Keep this path independent of DXE system tables and arbitrary stack
+  // pointers: either can be unusable when the exception happens early.
+  ExcPrint ("\n[DXE_TRIAL] %a EL%u\n", Name, (UINT32)(CurrentEl >> 2));
+  ExcPrint ("HW  VBAR=%016lx TTBR0=%016lx\n", Vbar, Ttbr0);
+  ExcPrint ("HW  ELR=%016lx FAR=%016lx\n", Elr, Far);
+  ExcPrint ("HW  ESR=%08lx SPSR=%08lx\n", Esr, Spsr);
+  ExcPrint ("CTX ELR=%016lx FAR=%016lx\n", Regs->ELR, Regs->FAR);
+  ExcPrint ("CTX ESR=%08lx SPSR=%08lx\n", Regs->ESR, Regs->SPSR);
+  ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
+  ExcPrint ("CTX LR=%016lx FP=%016lx\n", Regs->LR, Regs->FP);
+  ExcPrint ("CTX X0=%016lx X1=%016lx\n", Regs->X0, Regs->X1);
+  ExcPrint ("CTX X2=%016lx X3=%016lx\n", Regs->X2, Regs->X3);
+  ExcPrint ("CTX X16=%016lx X17=%016lx\n", Regs->X16, Regs->X17);
+  DescribeExceptionSyndrome (Esr);
+}
+#endif
 
 STATIC
 VOID
@@ -304,6 +362,7 @@ DefaultExceptionHandler (
   EFI_SYSTEM_CONTEXT_AARCH64  *Regs;
   UINT32                      Depth;
   CONST CHAR8                 *ExcName;
+#ifndef PABL_NP05J_DXE_TRIAL
   CHAR8                       *Pdb;
   UINTN                       ImageBase;
   UINTN                       PeCoffSizeOfHeader;
@@ -312,8 +371,6 @@ DefaultExceptionHandler (
   UINT64                      StackPointer;
   UINTN                       FrameIdx;
   INT32                       Offset;
-#ifdef PABL_NP05J_DXE_TRIAL
-  BOOLEAN                     DumpedStack = FALSE;
 #endif
 
   ArmDisableInterrupts ();
@@ -345,11 +402,11 @@ DefaultExceptionHandler (
             ? gExceptionTypeString[ExceptionType]
             : "Unknown";
 
+#ifdef PABL_NP05J_DXE_TRIAL
+  ReportTrialException (ExcName, Regs);
+#else
   Elr          = Regs->ELR;
   StackPointer = Regs->SP;
-#ifdef PABL_NP05J_DXE_TRIAL
-  ExcPrint ("\n[DXE_TRIAL] DXE exception context\n");
-#endif
   ExcPrint ("\n\n%a Exception at 0x%016lx\n", ExcName, Elr);
 
   Pdb = (Elr != 0) ? GetImageName ((UINTN)Elr, &ImageBase, &PeCoffSizeOfHeader) : NULL;
@@ -450,13 +507,6 @@ DefaultExceptionHandler (
       ((CONST UINT64 *)(UINTN)Addr)[2],
       ((CONST UINT64 *)(UINTN)Addr)[3]
       );
-#ifdef PABL_NP05J_DXE_TRIAL
-    DumpedStack = TRUE;
-#endif
-  }
-#ifdef PABL_NP05J_DXE_TRIAL
-  if (!DumpedStack) {
-    ExcPrint ("[DXE_TRIAL] No stack rows in configured RAM near saved SP 0x%016lx\n", StackPointer);
   }
 #endif
 
