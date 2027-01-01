@@ -266,21 +266,25 @@ ReportTrialException (
   UINT64  Far;
   UINT64  Vbar;
   UINT64  Ttbr0;
+  UINT64  Tcr;
+  UINT64  Sctlr;
 
-  // Capture the hardware record before any logging. For an ELxh fault the
-  // AArch64 vector runs on SP_EL0; its handler SP is not the saved fault SP.
+  // Capture the hardware record before logging. The C handler SP is distinct
+  // from the interrupted SP saved by the vector entry.
   __asm__ __volatile__ ("mrs %0, CurrentEL\n\tmov %1, sp" : "=r" (CurrentEl), "=r" (HandlerSp));
   if (CurrentEl == 4) {
     __asm__ __volatile__ (
       "mrs %0, elr_el1\n\tmrs %1, spsr_el1\n\tmrs %2, esr_el1\n\tmrs %3, far_el1\n\t"
-      "mrs %4, vbar_el1\n\tmrs %5, ttbr0_el1"
-      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0)
+      "mrs %4, vbar_el1\n\tmrs %5, ttbr0_el1\n\tmrs %6, tcr_el1\n\tmrs %7, sctlr_el1"
+      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0),
+        "=r" (Tcr), "=r" (Sctlr)
       );
   } else if (CurrentEl == 8) {
     __asm__ __volatile__ (
       "mrs %0, elr_el2\n\tmrs %1, spsr_el2\n\tmrs %2, esr_el2\n\tmrs %3, far_el2\n\t"
-      "mrs %4, vbar_el2\n\tmrs %5, ttbr0_el2"
-      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0)
+      "mrs %4, vbar_el2\n\tmrs %5, ttbr0_el2\n\tmrs %6, tcr_el2\n\tmrs %7, sctlr_el2"
+      : "=r" (Elr), "=r" (Spsr), "=r" (Esr), "=r" (Far), "=r" (Vbar), "=r" (Ttbr0),
+        "=r" (Tcr), "=r" (Sctlr)
       );
   } else {
     ExcPrint ("[DXE_TRIAL] Unsupported exception level\n");
@@ -290,11 +294,12 @@ ReportTrialException (
   // Keep this path independent of DXE system tables and arbitrary stack
   // pointers: either can be unusable when the exception happens early.
   ExcPrint ("\n[DXE_TRIAL] %a EL%u\n", Name, (UINT32)(CurrentEl >> 2));
-  ExcPrint ("HW  VBAR=%016lx TTBR0=%016lx\n", Vbar, Ttbr0);
   ExcPrint ("HW  ELR=%016lx FAR=%016lx\n", Elr, Far);
   ExcPrint ("HW  ESR=%08lx SPSR=%08lx\n", Esr, Spsr);
   ExcPrint ("CTX ELR=%016lx FAR=%016lx\n", Regs->ELR, Regs->FAR);
   ExcPrint ("CTX ESR=%08lx SPSR=%08lx\n", Regs->ESR, Regs->SPSR);
+  ExcPrint ("HW  VBAR=%016lx TTBR0=%016lx\n", Vbar, Ttbr0);
+  ExcPrint ("HW  TCR=%016lx SCTLR=%016lx\n", Tcr, Sctlr);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
   ExcPrint ("CTX LR=%016lx FP=%016lx\n", Regs->LR, Regs->FP);
   ExcPrint ("CTX X0=%016lx X1=%016lx\n", Regs->X0, Regs->X1);

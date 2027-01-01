@@ -91,7 +91,7 @@ WriteTrialMessage (
 STATIC
 EFI_STATUS
 CheckTrialMmu (
-  VOID
+  IN CONST CHAR8  *Stage
   )
 {
   UINT64  CurrentEl;
@@ -119,8 +119,8 @@ CheckTrialMmu (
 
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
-             "NP05J DXE_TRIAL: EL%u SCTLR=0x%lx TTBR0=0x%lx TCR=0x%lx VBAR=0x%lx\r\n",
-             (UINT32)(CurrentEl >> 2), Sctlr, Ttbr0, Tcr, Vbar
+             "NP05J DXE_TRIAL: EL%u SCTLR=0x%lx TTBR0=0x%lx TCR=0x%lx VBAR=0x%lx (%a)\r\n",
+             (UINT32)(CurrentEl >> 2), Sctlr, Ttbr0, Tcr, Vbar, Stage
              );
   WriteTrialMessage (Buffer, Length);
 
@@ -200,10 +200,11 @@ EnterTrialDxeCore (
   )
 {
   typedef VOID (EFIAPI *DXE_ENTRY)(VOID *HobStart);
-  CHAR8  Buffer[128];
-  UINTN  Length;
-  UINT64 StackPointer;
-  UINT64 StackSelect;
+  EFI_STATUS  Status;
+  CHAR8       Buffer[128];
+  UINTN       Length;
+  UINT64      StackPointer;
+  UINT64      StackSelect;
 
   __asm__ __volatile__ ("mov %0, sp\n\tmrs %1, SPSel" : "=r" (StackPointer), "=r" (StackSelect));
   Length = AsciiSPrint (
@@ -212,6 +213,15 @@ EnterTrialDxeCore (
              StackPointer, (UINT32)StackSelect, (UINT64)(UINTN)HobList
              );
   WriteTrialMessage (Buffer, Length);
+
+  Status = CheckTrialMmu ("DXE transfer");
+  if (EFI_ERROR (Status)) {
+    StopTrialHandoff ("DXE transfer MMU", Status);
+  }
+  Status = CheckTrialTranslation ("DXE entry read", (UINTN)Entry, FALSE);
+  if (EFI_ERROR (Status)) {
+    StopTrialHandoff ("DXE transfer", Status);
+  }
 
   ((DXE_ENTRY)(UINTN)Entry)(HobList);
   StopTrialHandoff ("DXE Core returned", EFI_DEVICE_ERROR);
@@ -495,7 +505,7 @@ PrePiMain (
   if (EFI_ERROR (Status)) {
     StopTrialHandoff ("MemoryPeim", Status);
   }
-  Status = CheckTrialMmu ();
+  Status = CheckTrialMmu ("after MemoryPeim");
   if (EFI_ERROR (Status)) {
     StopTrialHandoff ("PrePi MMU", Status);
   }
