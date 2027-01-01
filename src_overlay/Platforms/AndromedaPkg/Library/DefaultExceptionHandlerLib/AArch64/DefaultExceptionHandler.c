@@ -254,10 +254,13 @@ BaseName (
 #endif
 
 #ifdef PABL_NP05J_DXE_TRIAL
-#define TRIAL_PAGE_SIZE       0x1000ULL
-#define TRIAL_PAR_PAGE_MASK   0x0000FFFFFFFFF000ULL
-#define TRIAL_HOB_MAX_BYTES   0x10000ULL
-#define TRIAL_WATCH_SP        0xA764C880ULL
+#define TRIAL_PAGE_SIZE             0x1000ULL
+#define TRIAL_PAR_PAGE_MASK         0x0000FFFFFFFFF000ULL
+#define TRIAL_HOB_MAX_BYTES         0x10000ULL
+#define TRIAL_STACK_LOOKBACK        0x200ULL
+#define TRIAL_STACK_MAX_SCAN        0x40000ULL  // Size of the NP05J PrePi and DXE stack reservations.
+#define TRIAL_STACK_WORDS_PER_LINE  4U
+#define TRIAL_STACK_MAX_WORDS      (6U * TRIAL_STACK_WORDS_PER_LINE)
 
 STATIC
 UINT64
@@ -269,14 +272,15 @@ ReportTrialTranslation (
 {
   UINT64  SavedPar;
   UINT64  Par;
+  UINT64  Ttbr0;
 
   // Probe the active EL1 data translation without dereferencing the VA.
   // PAR_EL1 is also used by firmware outside the exception reporter.
   __asm__ __volatile__ ("mrs %0, par_el1" : "=r" (SavedPar));
   if (WriteAccess) {
-    __asm__ __volatile__ ("at s1e1w, %0" :: "r" (Address) : "memory");
+    __asm__ __volatile__ ("mrs %0, ttbr0_el1\n\tat s1e1w, %1" : "=&r" (Ttbr0) : "r" (Address) : "memory");
   } else {
-    __asm__ __volatile__ ("at s1e1r, %0" :: "r" (Address) : "memory");
+    __asm__ __volatile__ ("mrs %0, ttbr0_el1\n\tat s1e1r, %1" : "=&r" (Ttbr0) : "r" (Address) : "memory");
   }
   __asm__ __volatile__ (
     "isb\n\tmrs %0, par_el1\n\tmsr par_el1, %1"
@@ -284,7 +288,10 @@ ReportTrialTranslation (
     );
 
   if (Region != NULL) {
-    ExcPrint ("AT %a %a VA=%016lx PAR_EL1=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+    ExcPrint (
+      "AT %a %a VA=%016lx PAR_EL1=%016lx TTBR0_EL1=%016lx\n",
+      Region, WriteAccess ? "W" : "R", Address, Par, Ttbr0
+      );
   }
   return Par;
 }
@@ -305,32 +312,113 @@ TrialIdentityReadPage (
 STATIC
 VOID
 DumpTrialStack (
-  IN CONST CHAR8  *Region,
-  IN UINT64       DumpBase,
-  IN UINT64       DumpEnd
+  IN UINT64                           Sp,
+  IN CONST EFI_HOB_MEMORY_ALLOCATION  *Allocation OPTIONAL
   )
 {
-  UINT64  Address;
-  UINT64  Word0;
-  UINT64  Word1;
+  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX  *Ram;
+  UINT64                                 RamTop;
+  UINT64                                 StackBase;
+  UINT64                                 StackTop;
+  UINT64                                 DumpBase;
+  UINT64                                 DumpEnd;
+  UINT64                                 Address;
+  UINT64                                 Word;
+  UINT32                                 NonZero;
+  UINT32                                 SkippedPages;
+  UINTN                                  LineLength;
+  CHAR8                                  Line[TRIAL_STACK_WORDS_PER_LINE * 34U];
 
-  // Both fixed windows are within a single 4 KiB RAM page.
-  if (!TrialIdentityReadPage (Region, DumpBase)) {
-    ExcPrint ("%a dump skipped: page has no identity read translation\n", Region);
+  // An allocation HOB alone does not guarantee that the range is RAM.
+  // In the fallback case SP may be just above the last byte of the stack.
+  for (Ram = GetPlatformMemoryMap (); (Ram != NULL) && (Ram->Length != 0); Ram++) {
+    if ((Ram->HobOption != NoHob) && (Ram->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+        ((Ram->ArmAttributes == WRITE_BACK_XN) || (Ram->ArmAttributes == WRITE_BACK) ||
+         (Ram->ArmAttributes == WRITE_THROUGH_XN) || (Ram->ArmAttributes == WRITE_THROUGH)) &&
+        (Sp >= Ram->Address) &&
+        ((Sp - Ram->Address < Ram->Length) || ((Allocation == NULL) && (Sp - Ram->Address == Ram->Length)))) {
+      break;
+    }
+  }
+  if ((Ram == NULL) || (Ram->Length == 0) || (Ram->Length > MAX_UINT64 - Ram->Address)) {
+    ExcPrint ("CTX SP dump skipped: no cacheable RAM bound\n");
     return;
   }
 
-  for (Address = DumpBase; Address < DumpEnd; Address += 2 * sizeof (UINT64)) {
-    Word0 = *(CONST volatile UINT64 *)(UINTN)Address;
-    Word1 = *(CONST volatile UINT64 *)(UINTN)(Address + sizeof (UINT64));
-    ExcPrint ("%a VA=%016lx: %016lx %016lx\n", Region, Address, Word0, Word1);
+  RamTop    = Ram->Address + Ram->Length;
+  StackBase = Ram->Address;
+  if (Allocation != NULL) {
+    StackBase = MAX (StackBase, Allocation->AllocDescriptor.MemoryBaseAddress);
+    StackTop  = Allocation->AllocDescriptor.MemoryBaseAddress + Allocation->AllocDescriptor.MemoryLength;
+    ExcPrint ("CTX SP stack_top=%016lx (allocation HOB @%016lx)\n", StackTop, (UINT64)(UINTN)Allocation);
+  } else {
+    BOOLEAN  UefiStack;
+
+    UefiStack = (AsciiStrCmp (Ram->Name, "UEFI Stack") == 0);
+    StackTop  = UefiStack ? RamTop : Sp;
+    ExcPrint (
+      "CTX SP dump fallback: no usable allocation HOB; stack_top=%016lx (%a)\n",
+      StackTop, UefiStack ? "static UEFI Stack" : "CTX SP, below SP only"
+      );
   }
+
+  DumpBase = MAX ((Sp >= TRIAL_STACK_LOOKBACK) ? Sp - TRIAL_STACK_LOOKBACK : 0, StackBase);
+  DumpEnd  = MIN (StackTop, RamTop) & ~(sizeof (UINT64) - 1ULL);
+  if ((DumpBase >= DumpEnd) || (ALIGN_VALUE (DumpBase, sizeof (UINT64)) >= DumpEnd)) {
+    ExcPrint ("CTX SP dump skipped: no complete qwords in bounded range\n");
+    return;
+  }
+
+  DumpBase = ALIGN_VALUE (DumpBase, sizeof (UINT64));
+  if (DumpEnd - DumpBase > TRIAL_STACK_MAX_SCAN) {
+    DumpEnd = DumpBase + TRIAL_STACK_MAX_SCAN;
+    ExcPrint ("CTX SP dump scan capped at %u bytes\n", (UINT32)TRIAL_STACK_MAX_SCAN);
+  }
+  ExcPrint ("CTX SP dump [%016lx,%016lx)\n", DumpBase, DumpEnd);
+
+  LineLength   = 0;
+  NonZero      = 0;
+  SkippedPages = 0;
+  for (Address = DumpBase; Address < DumpEnd; Address += sizeof (UINT64)) {
+    if (((Address == DumpBase) || ((Address & (TRIAL_PAGE_SIZE - 1)) == 0)) &&
+        !TrialIdentityReadPage (NULL, Address)) {
+      SkippedPages++;
+      Address = (Address & ~(TRIAL_PAGE_SIZE - 1)) + TRIAL_PAGE_SIZE - sizeof (UINT64);
+      continue;
+    }
+
+    Word = *(CONST volatile UINT64 *)(UINTN)Address;
+    if (Word == 0) {
+      continue;
+    }
+    NonZero++;
+    if (NonZero > TRIAL_STACK_MAX_WORDS) {
+      continue;
+    }
+
+    LineLength += AsciiSPrint (
+                    Line + LineLength, sizeof (Line) - LineLength, "%a%016lx:%016lx",
+                    (LineLength == 0) ? "" : " ", Address, Word
+                    );
+    if ((NonZero % TRIAL_STACK_WORDS_PER_LINE) == 0) {
+      ExcPrint ("%a\n", Line);
+      LineLength = 0;
+    }
+  }
+  if (LineLength != 0) {
+    ExcPrint ("%a\n", Line);
+  }
+
+  ExcPrint (
+    "CTX SP dump: %u nonzero, %u shown, %u pages without identity reads\n",
+    NonZero, MIN (NonZero, TRIAL_STACK_MAX_WORDS), SkippedPages
+    );
 }
 
 STATIC
-VOID
+CONST EFI_HOB_MEMORY_ALLOCATION *
 ReportTrialHandoffHobs (
-  IN UINT64  Address
+  IN UINT64  SpPa
   )
 {
   CONST ARM_MEMORY_REGION_DESCRIPTOR_EX  *Heap;
@@ -338,6 +426,7 @@ ReportTrialHandoffHobs (
   CONST EFI_HOB_GENERIC_HEADER           *Header;
   CONST EFI_HOB_RESOURCE_DESCRIPTOR      *Resource;
   CONST EFI_HOB_MEMORY_ALLOCATION        *Allocation;
+  CONST EFI_HOB_MEMORY_ALLOCATION        *StackAllocation;
   UINT64                                 Base;
   UINT64                                 Last;
   UINT64                                 Cursor;
@@ -353,13 +442,13 @@ ReportTrialHandoffHobs (
   }
   if ((Heap == NULL) || (Heap->Length < sizeof (*Phit) + sizeof (*Header))) {
     ExcPrint ("Handoff HOBs skipped: DXE Heap not found\n");
-    return;
+    return NULL;
   }
 
   Base = Heap->Address;
   if (((Base & (TRIAL_PAGE_SIZE - 1)) != 0) || !TrialIdentityReadPage ("handoff PHIT", Base)) {
     ExcPrint ("Handoff HOBs skipped: unreadable PHIT at %016lx\n", Base);
-    return;
+    return NULL;
   }
 
   Phit = (CONST EFI_HOB_HANDOFF_INFO_TABLE *)(UINTN)Base;
@@ -369,24 +458,25 @@ ReportTrialHandoffHobs (
       (Last - Base > MIN (Heap->Length, TRIAL_HOB_MAX_BYTES) - sizeof (*Header)) ||
       (Phit->EfiFreeMemoryBottom < Last + sizeof (*Header))) {
     ExcPrint ("Handoff HOBs skipped: invalid PHIT bounds (base=%016lx end=%016lx)\n", Base, Last);
-    return;
+    return NULL;
   }
 
   for (Cursor = Base + TRIAL_PAGE_SIZE; Cursor <= Last; Cursor += TRIAL_PAGE_SIZE) {
     if (!TrialIdentityReadPage (NULL, Cursor)) {
       ExcPrint ("Handoff HOBs skipped: unreadable page at %016lx\n", Cursor);
-      return;
+      return NULL;
     }
   }
 
   Header = (CONST EFI_HOB_GENERIC_HEADER *)(UINTN)Last;
   if ((Header->HobType != EFI_HOB_TYPE_END_OF_HOB_LIST) || (Header->HobLength != sizeof (*Header))) {
     ExcPrint ("Handoff HOBs skipped: invalid terminator at %016lx\n", Last);
-    return;
+    return NULL;
   }
 
   ResourceMatches   = 0;
   AllocationMatches = 0;
+  StackAllocation   = NULL;
   for (Cursor = Base + sizeof (*Phit); Cursor < Last; Cursor += Length) {
     Header = (CONST EFI_HOB_GENERIC_HEADER *)(UINTN)Cursor;
     Length = Header->HobLength;
@@ -395,12 +485,12 @@ ReportTrialHandoffHobs (
         ((Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) && (Length < sizeof (*Resource))) ||
         ((Header->HobType == EFI_HOB_TYPE_MEMORY_ALLOCATION) && (Length < sizeof (*Allocation)))) {
       ExcPrint ("Handoff HOB scan stopped: invalid HOB at %016lx\n", Cursor);
-      return;
+      return NULL;
     }
 
     if (Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
       Resource = (CONST EFI_HOB_RESOURCE_DESCRIPTOR *)Header;
-      if ((Address >= Resource->PhysicalStart) && (Address - Resource->PhysicalStart < Resource->ResourceLength)) {
+      if ((SpPa >= Resource->PhysicalStart) && (SpPa - Resource->PhysicalStart < Resource->ResourceLength)) {
         ExcPrint (
           "SP resource HOB @%016lx type=%u attr=%016lx owner=%g\n  base=%016lx len=%016lx\n",
           Cursor, (UINT32)Resource->ResourceType, (UINT64)Resource->ResourceAttribute,
@@ -409,23 +499,34 @@ ReportTrialHandoffHobs (
         ResourceMatches++;
       }
     } else if (Header->HobType == EFI_HOB_TYPE_MEMORY_ALLOCATION) {
-      Allocation = (CONST EFI_HOB_MEMORY_ALLOCATION *)Header;
-      if ((Address >= Allocation->AllocDescriptor.MemoryBaseAddress) &&
-          (Address - Allocation->AllocDescriptor.MemoryBaseAddress < Allocation->AllocDescriptor.MemoryLength)) {
+      UINT64  AllocationBase;
+      UINT64  AllocationLength;
+
+      Allocation       = (CONST EFI_HOB_MEMORY_ALLOCATION *)Header;
+      AllocationBase   = Allocation->AllocDescriptor.MemoryBaseAddress;
+      AllocationLength = Allocation->AllocDescriptor.MemoryLength;
+      if ((SpPa >= AllocationBase) && (SpPa - AllocationBase < AllocationLength)) {
         ExcPrint (
           "SP allocation HOB @%016lx type=%u name=%g\n  base=%016lx len=%016lx\n",
           Cursor, (UINT32)Allocation->AllocDescriptor.MemoryType, &Allocation->AllocDescriptor.Name,
-          Allocation->AllocDescriptor.MemoryBaseAddress, Allocation->AllocDescriptor.MemoryLength
+          AllocationBase, AllocationLength
           );
         AllocationMatches++;
+        // If allocations overlap, use the most specific valid bound.
+        if (AllocationLength > MAX_UINT64 - AllocationBase) {
+          ExcPrint ("SP allocation HOB ignored: base + length overflows\n");
+        } else if ((StackAllocation == NULL) || (AllocationLength < StackAllocation->AllocDescriptor.MemoryLength)) {
+          StackAllocation = Allocation;
+        }
       }
     }
   }
 
   ExcPrint (
-    "Handoff PHIT=%016lx PA=%016lx: resource=%u allocation=%u\n",
-    Base, Address, ResourceMatches, AllocationMatches
+    "Handoff PHIT=%016lx CTX SP PA=%016lx: resource=%u allocation=%u\n",
+    Base, SpPa, ResourceMatches, AllocationMatches
     );
+  return StackAllocation;
 }
 
 STATIC
@@ -448,6 +549,7 @@ ReportTrialException (
   UINT64  Tcr;
   UINT64  Sctlr;
   UINT64  RootBase;
+  UINT64  CtxSp;
   UINT64  InterruptedSp;
   UINT32  InterruptedMode;
 
@@ -489,7 +591,8 @@ ReportTrialException (
   ExcPrint ("CTX ESR=%08lx SPSR=%08lx\n", Regs->ESR, Regs->SPSR);
   ExcPrint ("HW  VBAR=%016lx TTBR0=%016lx\n", Vbar, Ttbr0);
   ExcPrint ("HW  TCR=%016lx SCTLR=%016lx\n", Tcr, Sctlr);
-  ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
+  CtxSp = Regs->SP;
+  ExcPrint ("CTX SP=%016lx align16=%a HANDLER SP=%016lx\n", CtxSp, ((CtxSp & 0xFU) == 0) ? "yes" : "no", HandlerSp);
   ExcPrint ("CTX FRAME=%016lx HANDLER SPSel=%u\n", (UINT64)(UINTN)Regs, (UINT32)StackSelect);
   // ArmExceptionLib saves the vector-entry SP_ELx, including on an
   // exception from SP_EL0. Only the ELxh case interrupted that bank.
@@ -520,7 +623,7 @@ ReportTrialException (
   InterruptedMode = (UINT32)(Spsr & 0x1FU);
   InterruptedSp   = 0;
   if (InterruptedMode == 5U) { // EL1h
-    InterruptedSp = Regs->SP;
+    InterruptedSp = CtxSp;
   } else if ((InterruptedMode == 4U) && (StackSelect != 0)) { // EL1t, SP_EL0 bank is inactive in the handler
     InterruptedSp = LiveSpEl0;
   }
@@ -541,6 +644,10 @@ ReportTrialException (
   }
 
   if (((Tcr & (BIT59 | BIT15 | BIT14)) == 0) && (((Tcr >> 32) & 7U) <= 5U)) {
+    CONST EFI_HOB_MEMORY_ALLOCATION  *StackAllocation;
+    UINT64                           CtxSpPa;
+    UINT64                           Par;
+
     // In the 4 KiB, up-to-48-bit PA regime, remove the ASID and CnP.
     // This probes the root's numeric address as a VA; the walker uses its PA.
     RootBase = Ttbr0 & 0x0000FFFFFFFFFFFEULL;
@@ -549,12 +656,28 @@ ReportTrialException (
     }
     ReportTrialTranslation ("TTBR0 base as VA", RootBase, FALSE);
 
-    if ((Regs->SP >= 0xC3BC0000ULL) && (Regs->SP <= 0xC3C00000ULL)) {
-      DumpTrialStack ("Stack top", 0xC3BFFEC0ULL, 0xC3C00000ULL);
+    if (CtxSp == 0) {
+      ExcPrint ("CTX SP is zero; HOB lookup and dump skipped\n");
+      return;
     }
 
-    DumpTrialStack ("Stack watch", 0xA764C800ULL, 0xA764C900ULL);
-    ReportTrialHandoffHobs (TRIAL_WATCH_SP);
+    Par             = ReportTrialTranslation ("CTX SP", CtxSp, FALSE);
+    StackAllocation = NULL;
+    if ((Par & BIT0) == 0) {
+      // The HOB lists physical ranges; the dump requires identity-mapped RAM.
+      CtxSpPa = (Par & TRIAL_PAR_PAGE_MASK) | (CtxSp & (TRIAL_PAGE_SIZE - 1));
+      ExcPrint ("CTX SP PA=%016lx identity=%a\n", CtxSpPa, (CtxSpPa == CtxSp) ? "yes" : "no");
+      StackAllocation = ReportTrialHandoffHobs (CtxSpPa);
+      if (CtxSpPa != CtxSp) {
+        ExcPrint ("CTX SP dump skipped: non-identity SP translation\n");
+        return;
+      }
+    } else {
+      ExcPrint ("CTX SP PA unavailable; HOB lookup skipped\n");
+    }
+    DumpTrialStack (CtxSp, StackAllocation);
+  } else {
+    ExcPrint ("CTX SP PA/HOB/dump skipped: unsupported EL1 translation regime\n");
   }
 }
 #endif
