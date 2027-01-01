@@ -505,7 +505,12 @@ if [ -d "Build/${CFG_PACKAGE}" ]; then
     fi
 fi
 
-python3 "${CFG_PLATFORM_BUILD}" "TARGET=${BUILD_TARGET}" "TARGET_DEVICE=${TARGET_DEVICE}"
+build_cmd=(python3 "${CFG_PLATFORM_BUILD}" "TARGET=${BUILD_TARGET}" "TARGET_DEVICE=${TARGET_DEVICE}")
+if [ "${PABL_NP05J_UNVERIFIED_TRIAL:-0}" = "1" ]; then
+    python3 "${SCRIPT_DIR}/np05j_dxe_trial_progress.py" "${build_cmd[@]}"
+else
+    "${build_cmd[@]}"
+fi
 mkdir -p "Build/${CFG_PACKAGE}"
 printf '%s\n' "${TARGET_DEVICE}" > "${LAST_DEV_FILE}"
 
