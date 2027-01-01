@@ -12,6 +12,9 @@
 #include <Uefi.h>
 #ifdef PABL_NP05J_DXE_TRIAL
 #include <PiDxe.h>
+#include <Guid/MemoryAllocationHob.h>
+#include <IndustryStandard/PeImage.h>
+#include <Library/BaseMemoryLib.h>
 #endif
 #include <Library/ArmGenericTimerCounterLib.h>
 #include <Library/ArmLib.h>
@@ -32,6 +35,12 @@
 
 #define EXC_PRINT_BUF_SIZE   256
 #define MAX_BACKTRACE_FRAMES 24
+
+#ifdef PABL_NP05J_DXE_TRIAL
+#define EXC_RESET_HOLD_SECONDS  30U  // A hardware watchdog may reset sooner.
+#else
+#define EXC_RESET_HOLD_SECONDS  5U
+#endif
 
 STATIC CONST CHAR8 *CONST gExceptionTypeString[] = {
   "Synchronous",
@@ -254,13 +263,27 @@ BaseName (
 #endif
 
 #ifdef PABL_NP05J_DXE_TRIAL
-#define TRIAL_PAGE_SIZE             0x1000ULL
-#define TRIAL_PAR_PAGE_MASK         0x0000FFFFFFFFF000ULL
-#define TRIAL_HOB_MAX_BYTES         0x10000ULL
-#define TRIAL_STACK_LOOKBACK        0x200ULL
-#define TRIAL_STACK_MAX_SCAN        0x40000ULL  // Size of the NP05J PrePi and DXE stack reservations.
-#define TRIAL_STACK_WORDS_PER_LINE  4U
-#define TRIAL_STACK_MAX_WORDS      (6U * TRIAL_STACK_WORDS_PER_LINE)
+#define TRIAL_PAGE_SIZE                 0x1000ULL
+#define TRIAL_PAR_PAGE_MASK             0x0000FFFFFFFFF000ULL
+#define TRIAL_HOB_MAX_BYTES             0x10000ULL
+#define TRIAL_STACK_LOOKBACK            0x200ULL
+#define TRIAL_STACK_MAX_SCAN            0x40000ULL  // Size of the NP05J PrePi and DXE stack reservations.
+#define TRIAL_STACK_WORDS_PER_LINE      4U
+#define TRIAL_STACK_MAX_WORDS          (6U * TRIAL_STACK_WORDS_PER_LINE)
+#define TRIAL_DXE_STACK_BASE            0xC3BC0000ULL
+#define TRIAL_DXE_STACK_END             0xC3C00000ULL
+#define TRIAL_DXE_STACK_PAIRS_PER_LINE  8U
+
+STATIC_ASSERT (
+  ((TRIAL_DXE_STACK_BASE | TRIAL_DXE_STACK_END) & (TRIAL_PAGE_SIZE - 1)) == 0 &&
+  TRIAL_DXE_STACK_BASE < TRIAL_DXE_STACK_END && TRIAL_DXE_STACK_END <= MAX_UINT32,
+  "DXE stack scan requires page-aligned, 32-bit bounds"
+  );
+
+// FFS file name of DxeCore in the inner FV, as copied into the module HOB.
+STATIC CONST EFI_GUID  mTrialDxeCoreFileGuid = {
+  0xd6a2cb7f, 0x6a18, 0x4e2f, { 0xb4, 0x3b, 0x99, 0x20, 0xa7, 0x33, 0x70, 0x0a }
+};
 
 STATIC
 UINT64
@@ -416,30 +439,166 @@ DumpTrialStack (
 }
 
 STATIC
-CONST EFI_HOB_MEMORY_ALLOCATION *
-ReportTrialHandoffHobs (
-  IN UINT64  SpPa
+UINT64
+ReadTrialDxeImageSize (
+  IN UINT64  ImageBase,
+  IN UINT64  AllocationSize,
+  IN UINT64  Entry
   )
 {
-  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX  *Heap;
-  CONST EFI_HOB_HANDOFF_INFO_TABLE       *Phit;
-  CONST EFI_HOB_GENERIC_HEADER           *Header;
-  CONST EFI_HOB_RESOURCE_DESCRIPTOR      *Resource;
-  CONST EFI_HOB_MEMORY_ALLOCATION        *Allocation;
-  CONST EFI_HOB_MEMORY_ALLOCATION        *StackAllocation;
-  UINT64                                 Base;
-  UINT64                                 Last;
-  UINT64                                 Cursor;
-  UINT16                                 Length;
-  UINT32                                 ResourceMatches;
-  UINT32                                 AllocationMatches;
+  CONST EFI_IMAGE_DOS_HEADER    *Dos;
+  CONST EFI_IMAGE_NT_HEADERS64  *Pe;
+  UINT32                        PeOffset;
+  UINT64                        ImageSize;
+  UINT32                        EntryRva;
+
+  // The module HOB size is page-rounded. Read the exact size from the
+  // relocated PE32+ header, confined to its probed first page.
+  if (((ImageBase & (TRIAL_PAGE_SIZE - 1)) != 0) || (AllocationSize < TRIAL_PAGE_SIZE) ||
+      !TrialIdentityReadPage (NULL, ImageBase)) {
+    return 0;
+  }
+
+  Dos      = (CONST EFI_IMAGE_DOS_HEADER *)(UINTN)ImageBase;
+  PeOffset = Dos->e_lfanew;
+  if ((Dos->e_magic != EFI_IMAGE_DOS_SIGNATURE) || ((PeOffset & 7U) != 0) ||
+      (PeOffset < sizeof (*Dos)) || (PeOffset > TRIAL_PAGE_SIZE - sizeof (*Pe))) {
+    return 0;
+  }
+
+  Pe = (CONST EFI_IMAGE_NT_HEADERS64 *)(UINTN)(ImageBase + PeOffset);
+  if ((Pe->Signature != EFI_IMAGE_NT_SIGNATURE) ||
+      (Pe->FileHeader.Machine != EFI_IMAGE_MACHINE_AARCH64) ||
+      (Pe->FileHeader.SizeOfOptionalHeader < sizeof (Pe->OptionalHeader)) ||
+      (Pe->OptionalHeader.Magic != EFI_IMAGE_NT_OPTIONAL_HDR64_MAGIC)) {
+    return 0;
+  }
+
+  ImageSize = Pe->OptionalHeader.SizeOfImage;
+  EntryRva  = Pe->OptionalHeader.AddressOfEntryPoint;
+  if ((ImageSize < sizeof (UINT32)) || (EFI_PAGES_TO_SIZE (EFI_SIZE_TO_PAGES (ImageSize)) != AllocationSize) ||
+      (EntryRva == 0) || ((EntryRva & 3U) != 0) || (EntryRva > ImageSize - sizeof (UINT32)) ||
+      (ImageBase + EntryRva != Entry)) {
+    return 0;
+  }
+
+  return ImageSize;
+}
+
+STATIC
+VOID
+ScanTrialDxeStack (
+  IN CONST ARM_MEMORY_REGION_DESCRIPTOR_EX   *Heap,
+  IN CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  *Module OPTIONAL
+  )
+{
+  UINT64  ImageBase;
+  UINT64  AllocationSize;
+  UINT64  ImageSize;
+  UINT64  ImageEnd;
+  UINT64  Page;
+  UINT64  Address;
+  UINT64  Word;
+  UINT32  Matches;
+  UINT32  SkippedPages;
+  UINTN   LineLength;
+  CHAR8   Line[TRIAL_DXE_STACK_PAIRS_PER_LINE * 19U]; // Eight hex digits, ":+", eight digits, separator.
+
+  if (Module == NULL) {
+    ExcPrint ("DXE stack scan skipped: no unique DxeCore module HOB\n");
+    return;
+  }
+
+  if ((Heap == NULL) || (Heap->HobOption == NoHob) || (Heap->ResourceType != EFI_RESOURCE_SYSTEM_MEMORY) ||
+      (Heap->ArmAttributes != WRITE_BACK_XN) || (TRIAL_DXE_STACK_BASE < Heap->Address) ||
+      (TRIAL_DXE_STACK_END - Heap->Address > Heap->Length)) {
+    ExcPrint ("DXE stack scan skipped: reservation outside trial RAM\n");
+    return;
+  }
+
+  ImageBase      = Module->MemoryAllocationHeader.MemoryBaseAddress;
+  AllocationSize = Module->MemoryAllocationHeader.MemoryLength;
+  if ((ImageBase < Heap->Address) || (ImageBase >= TRIAL_DXE_STACK_BASE) ||
+      (AllocationSize > TRIAL_DXE_STACK_BASE - ImageBase)) {
+    ExcPrint ("DXE stack scan skipped: DxeCore allocation outside heap below stack\n");
+    return;
+  }
+
+  ImageSize = ReadTrialDxeImageSize (ImageBase, AllocationSize, Module->EntryPoint);
+  if (ImageSize == 0) {
+    ExcPrint ("DXE stack scan skipped: unreadable or inconsistent DxeCore PE header\n");
+    return;
+  }
+
+  ImageEnd = ImageBase + ImageSize;
+  ExcPrint (
+    "DXE stack [%08x,%08x) DxeCore [%08x,%08x)\n",
+    (UINT32)TRIAL_DXE_STACK_BASE, (UINT32)TRIAL_DXE_STACK_END, (UINT32)ImageBase, (UINT32)ImageEnd
+    );
+  Matches      = 0;
+  SkippedPages = 0;
+  LineLength   = 0;
+  // A matching qword is only an address candidate; this does not unwind frames.
+  for (Page = TRIAL_DXE_STACK_BASE; Page < TRIAL_DXE_STACK_END; Page += TRIAL_PAGE_SIZE) {
+    if (!TrialIdentityReadPage (NULL, Page)) {
+      SkippedPages++;
+      continue;
+    }
+
+    for (Address = Page; Address < Page + TRIAL_PAGE_SIZE; Address += sizeof (UINT64)) {
+      Word = *(CONST volatile UINT64 *)(UINTN)Address;
+      if ((Word < ImageBase) || (Word >= ImageEnd)) {
+        continue;
+      }
+      Matches++;
+      if (Matches > TRIAL_STACK_MAX_WORDS) {
+        continue;
+      }
+
+      LineLength += AsciiSPrint (
+                      Line + LineLength, sizeof (Line) - LineLength, "%a%08x:+%08x",
+                      (LineLength == 0) ? "" : " ", (UINT32)Address, (UINT32)(Word - ImageBase)
+                      );
+      if ((Matches % TRIAL_DXE_STACK_PAIRS_PER_LINE) == 0) {
+        ExcPrint ("%a\n", Line);
+        LineLength = 0;
+      }
+    }
+  }
+  if (LineLength != 0) {
+    ExcPrint ("%a\n", Line);
+  }
+  ExcPrint (
+    "DXE stack: %u matches, %u shown, %u pages skipped (no identity read)\n",
+    Matches, MIN (Matches, TRIAL_STACK_MAX_WORDS), SkippedPages
+    );
+}
+
+STATIC
+CONST EFI_HOB_MEMORY_ALLOCATION *
+ReportTrialHandoffHobs (
+  IN  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX   *Heap,
+  IN  CONST UINT64                            *SpPa OPTIONAL,
+  OUT CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  **DxeCoreModule
+  )
+{
+  CONST EFI_HOB_HANDOFF_INFO_TABLE        *Phit;
+  CONST EFI_HOB_GENERIC_HEADER            *Header;
+  CONST EFI_HOB_RESOURCE_DESCRIPTOR       *Resource;
+  CONST EFI_HOB_MEMORY_ALLOCATION         *Allocation;
+  CONST EFI_HOB_MEMORY_ALLOCATION         *StackAllocation;
+  CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  *Module;
+  UINT64                                  Base;
+  UINT64                                  Last;
+  UINT64                                  Cursor;
+  UINT16                                  Length;
+  UINT32                                  ResourceMatches;
+  UINT32                                  AllocationMatches;
+  UINT32                                  DxeCoreMatches;
 
   // PrePi constructs its handoff list at the base of DXE Heap. Use that
   // list directly: the exception can occur before DXE tables are available.
-  Heap = GetPlatformMemoryMap ();
-  while ((Heap != NULL) && (Heap->Length != 0) && (AsciiStrCmp (Heap->Name, "DXE Heap") != 0)) {
-    Heap++;
-  }
+  *DxeCoreModule = NULL;
   if ((Heap == NULL) || (Heap->Length < sizeof (*Phit) + sizeof (*Header))) {
     ExcPrint ("Handoff HOBs skipped: DXE Heap not found\n");
     return NULL;
@@ -477,6 +636,8 @@ ReportTrialHandoffHobs (
   ResourceMatches   = 0;
   AllocationMatches = 0;
   StackAllocation   = NULL;
+  Module            = NULL;
+  DxeCoreMatches    = 0;
   for (Cursor = Base + sizeof (*Phit); Cursor < Last; Cursor += Length) {
     Header = (CONST EFI_HOB_GENERIC_HEADER *)(UINTN)Cursor;
     Length = Header->HobLength;
@@ -490,7 +651,8 @@ ReportTrialHandoffHobs (
 
     if (Header->HobType == EFI_HOB_TYPE_RESOURCE_DESCRIPTOR) {
       Resource = (CONST EFI_HOB_RESOURCE_DESCRIPTOR *)Header;
-      if ((SpPa >= Resource->PhysicalStart) && (SpPa - Resource->PhysicalStart < Resource->ResourceLength)) {
+      if ((SpPa != NULL) && (*SpPa >= Resource->PhysicalStart) &&
+          (*SpPa - Resource->PhysicalStart < Resource->ResourceLength)) {
         ExcPrint (
           "SP resource HOB @%016lx type=%u attr=%016lx owner=%g\n  base=%016lx len=%016lx\n",
           Cursor, (UINT32)Resource->ResourceType, (UINT64)Resource->ResourceAttribute,
@@ -505,7 +667,7 @@ ReportTrialHandoffHobs (
       Allocation       = (CONST EFI_HOB_MEMORY_ALLOCATION *)Header;
       AllocationBase   = Allocation->AllocDescriptor.MemoryBaseAddress;
       AllocationLength = Allocation->AllocDescriptor.MemoryLength;
-      if ((SpPa >= AllocationBase) && (SpPa - AllocationBase < AllocationLength)) {
+      if ((SpPa != NULL) && (*SpPa >= AllocationBase) && (*SpPa - AllocationBase < AllocationLength)) {
         ExcPrint (
           "SP allocation HOB @%016lx type=%u name=%g\n  base=%016lx len=%016lx\n",
           Cursor, (UINT32)Allocation->AllocDescriptor.MemoryType, &Allocation->AllocDescriptor.Name,
@@ -519,13 +681,27 @@ ReportTrialHandoffHobs (
           StackAllocation = Allocation;
         }
       }
+
+      if ((Length >= sizeof (*Module)) && CompareGuid (&Allocation->AllocDescriptor.Name, &gEfiHobMemoryAllocModuleGuid)) {
+        CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  *Candidate = (CONST EFI_HOB_MEMORY_ALLOCATION_MODULE *)Header;
+
+        if (CompareGuid (&Candidate->ModuleName, &mTrialDxeCoreFileGuid)) {
+          Module = Candidate;
+          DxeCoreMatches++;
+        }
+      }
     }
   }
 
-  ExcPrint (
-    "Handoff PHIT=%016lx CTX SP PA=%016lx: resource=%u allocation=%u\n",
-    Base, SpPa, ResourceMatches, AllocationMatches
-    );
+  if (SpPa != NULL) {
+    ExcPrint (
+      "Handoff PHIT=%016lx CTX SP PA=%016lx: resource=%u allocation=%u\n",
+      Base, *SpPa, ResourceMatches, AllocationMatches
+      );
+  }
+  if (DxeCoreMatches == 1) {
+    *DxeCoreModule = Module;
+  }
   return StackAllocation;
 }
 
@@ -644,40 +820,47 @@ ReportTrialException (
   }
 
   if (((Tcr & (BIT59 | BIT15 | BIT14)) == 0) && (((Tcr >> 32) & 7U) <= 5U)) {
-    CONST EFI_HOB_MEMORY_ALLOCATION  *StackAllocation;
-    UINT64                           CtxSpPa;
-    UINT64                           Par;
+    CONST ARM_MEMORY_REGION_DESCRIPTOR_EX   *Heap;
+    CONST EFI_HOB_MEMORY_ALLOCATION         *StackAllocation;
+    CONST EFI_HOB_MEMORY_ALLOCATION_MODULE  *DxeCoreModule;
+    UINT64                                  CtxSpPa;
+    UINT64                                  Par;
 
     // In the 4 KiB, up-to-48-bit PA regime, remove the ASID and CnP.
     // This probes the root's numeric address as a VA; the walker uses its PA.
     RootBase = Ttbr0 & 0x0000FFFFFFFFFFFEULL;
-    if ((RootBase >= 0xC3BC0000ULL) && (RootBase < 0xC3C00000ULL)) {
+    if ((RootBase >= TRIAL_DXE_STACK_BASE) && (RootBase < TRIAL_DXE_STACK_END)) {
       ExcPrint ("WARNING TTBR0 root PA=%016lx lies in the trial stack reservation\n", RootBase);
     }
     ReportTrialTranslation ("TTBR0 base as VA", RootBase, FALSE);
 
-    if (CtxSp == 0) {
-      ExcPrint ("CTX SP is zero; HOB lookup and dump skipped\n");
-      return;
-    }
-
-    Par             = ReportTrialTranslation ("CTX SP", CtxSp, FALSE);
-    StackAllocation = NULL;
+    Par     = (CtxSp != 0) ? ReportTrialTranslation ("CTX SP", CtxSp, FALSE) : BIT0;
+    CtxSpPa = 0;
     if ((Par & BIT0) == 0) {
       // The HOB lists physical ranges; the dump requires identity-mapped RAM.
       CtxSpPa = (Par & TRIAL_PAR_PAGE_MASK) | (CtxSp & (TRIAL_PAGE_SIZE - 1));
       ExcPrint ("CTX SP PA=%016lx identity=%a\n", CtxSpPa, (CtxSpPa == CtxSp) ? "yes" : "no");
-      StackAllocation = ReportTrialHandoffHobs (CtxSpPa);
-      if (CtxSpPa != CtxSp) {
-        ExcPrint ("CTX SP dump skipped: non-identity SP translation\n");
-        return;
-      }
+    } else if (CtxSp != 0) {
+      ExcPrint ("CTX SP PA unavailable; SP HOB query skipped\n");
     } else {
-      ExcPrint ("CTX SP PA unavailable; HOB lookup skipped\n");
+      ExcPrint ("CTX SP is zero; SP HOB query and dump skipped\n");
     }
-    DumpTrialStack (CtxSp, StackAllocation);
+
+    Heap = GetPlatformMemoryMap ();
+    while ((Heap != NULL) && (Heap->Length != 0) && (AsciiStrCmp (Heap->Name, "DXE Heap") != 0)) {
+      Heap++;
+    }
+    StackAllocation = ReportTrialHandoffHobs (Heap, ((Par & BIT0) == 0) ? &CtxSpPa : NULL, &DxeCoreModule);
+    if (CtxSp != 0) {
+      if (((Par & BIT0) == 0) && (CtxSpPa != CtxSp)) {
+        ExcPrint ("CTX SP dump skipped: non-identity SP translation\n");
+      } else {
+        DumpTrialStack (CtxSp, StackAllocation);
+      }
+    }
+    ScanTrialDxeStack (Heap, DxeCoreModule);
   } else {
-    ExcPrint ("CTX SP PA/HOB/dump skipped: unsupported EL1 translation regime\n");
+    ExcPrint ("CTX SP PA/HOB/dump and DXE stack scan skipped: unsupported EL1 translation regime\n");
   }
 }
 #endif
@@ -902,13 +1085,13 @@ DefaultExceptionHandler (
       }
     }
     if (LiveRingAddr != 0) {
-      ExcPrint ("\n[EXC] Holding 5s before warm reset (LIVE_RING preserved at 0x%llx)...\n",
-                (UINT64)LiveRingAddr);
+      ExcPrint ("\n[EXC] Holding %us before warm reset (LIVE_RING preserved at 0x%llx)...\n",
+                EXC_RESET_HOLD_SECONDS, (UINT64)LiveRingAddr);
     } else {
-      ExcPrint ("\n[EXC] Holding 5s before warm reset...\n");
+      ExcPrint ("\n[EXC] Holding %us before warm reset...\n", EXC_RESET_HOLD_SECONDS);
     }
   }
-  HoldBeforeWarmReset (5U);
+  HoldBeforeWarmReset (EXC_RESET_HOLD_SECONDS);
 
   TriggerControlledReset ();
 }
