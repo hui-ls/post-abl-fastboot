@@ -253,6 +253,33 @@ BaseName (
 #ifdef PABL_NP05J_DXE_TRIAL
 STATIC
 VOID
+ReportTrialTranslation (
+  IN CONST CHAR8  *Region,
+  IN UINT64       Address,
+  IN BOOLEAN      WriteAccess
+  )
+{
+  UINT64  SavedPar;
+  UINT64  Par;
+
+  // Probe the active EL1 data translation without dereferencing the VA.
+  // PAR_EL1 is also used by firmware outside the exception reporter.
+  __asm__ __volatile__ ("mrs %0, par_el1" : "=r" (SavedPar));
+  if (WriteAccess) {
+    __asm__ __volatile__ ("at s1e1w, %0" :: "r" (Address) : "memory");
+  } else {
+    __asm__ __volatile__ ("at s1e1r, %0" :: "r" (Address) : "memory");
+  }
+  __asm__ __volatile__ (
+    "isb\n\tmrs %0, par_el1\n\tmsr par_el1, %1"
+    : "=&r" (Par) : "r" (SavedPar) : "memory"
+    );
+
+  ExcPrint ("AT %a %a VA=%016lx PAR=%016lx\n", Region, WriteAccess ? "W" : "R", Address, Par);
+}
+
+STATIC
+VOID
 ReportTrialException (
   IN CONST CHAR8                       *Name,
   IN CONST EFI_SYSTEM_CONTEXT_AARCH64  *Regs
@@ -260,6 +287,7 @@ ReportTrialException (
 {
   UINT64  CurrentEl;
   UINT64  HandlerSp;
+  UINT64  StackSelect;
   UINT64  Elr;
   UINT64  Spsr;
   UINT64  Esr;
@@ -271,7 +299,10 @@ ReportTrialException (
 
   // Capture the hardware record before logging. The C handler SP is distinct
   // from the interrupted SP saved by the vector entry.
-  __asm__ __volatile__ ("mrs %0, CurrentEL\n\tmov %1, sp" : "=r" (CurrentEl), "=r" (HandlerSp));
+  __asm__ __volatile__ (
+    "mrs %0, CurrentEL\n\tmov %1, sp\n\tmrs %2, SPSel"
+    : "=r" (CurrentEl), "=r" (HandlerSp), "=r" (StackSelect)
+    );
   if (CurrentEl == 4) {
     __asm__ __volatile__ (
       "mrs %0, elr_el1\n\tmrs %1, spsr_el1\n\tmrs %2, esr_el1\n\tmrs %3, far_el1\n\t"
@@ -301,11 +332,31 @@ ReportTrialException (
   ExcPrint ("HW  VBAR=%016lx TTBR0=%016lx\n", Vbar, Ttbr0);
   ExcPrint ("HW  TCR=%016lx SCTLR=%016lx\n", Tcr, Sctlr);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx\n", Regs->SP, HandlerSp);
+  ExcPrint ("CTX FRAME=%016lx HANDLER SPSel=%u\n", (UINT64)(UINTN)Regs, (UINT32)StackSelect);
   ExcPrint ("CTX LR=%016lx FP=%016lx\n", Regs->LR, Regs->FP);
   ExcPrint ("CTX X0=%016lx X1=%016lx\n", Regs->X0, Regs->X1);
   ExcPrint ("CTX X2=%016lx X3=%016lx\n", Regs->X2, Regs->X3);
   ExcPrint ("CTX X16=%016lx X17=%016lx\n", Regs->X16, Regs->X17);
   DescribeExceptionSyndrome (Esr);
+
+  if ((CurrentEl != 4) || ((Sctlr & BIT0) == 0) || (((Esr >> 26) & 0x3fU) != 0x21U)) {
+    return;
+  }
+
+  ReportTrialTranslation ("fault PC", Elr, FALSE);
+  ReportTrialTranslation ("vectors", Vbar, FALSE);
+  ReportTrialTranslation ("handler stack", HandlerSp, TRUE);
+  ReportTrialTranslation ("exception frame", (UINTN)Regs, TRUE);
+  if (Regs->SP != 0) {
+    // The interrupted SP can be the first address above a descending stack.
+    ReportTrialTranslation ("interrupted stack below SP", Regs->SP - 1, TRUE);
+  }
+
+  if (((Tcr & (BIT59 | BIT15 | BIT14)) == 0) && (((Tcr >> 32) & 7U) <= 5U)) {
+    // In the 4 KiB, up-to-48-bit PA regime, remove the ASID and CnP.
+    // This probes the root's numeric address as a VA; the walker uses its PA.
+    ReportTrialTranslation ("TTBR0 base as VA", Ttbr0 & 0x0000FFFFFFFFFFFEULL, FALSE);
+  }
 }
 #endif
 

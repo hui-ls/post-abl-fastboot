@@ -223,6 +223,13 @@ EnterTrialDxeCore (
     StopTrialHandoff ("DXE transfer", Status);
   }
 
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: DXE transfer ready entry=0x%lx HOB=0x%lx\r\n",
+             (UINT64)(UINTN)Entry, (UINT64)(UINTN)HobList
+             );
+  WriteTrialMessage (Buffer, Length);
+
   ((DXE_ENTRY)(UINTN)Entry)(HobList);
   StopTrialHandoff ("DXE Core returned", EFI_DEVICE_ERROR);
 }
@@ -347,14 +354,22 @@ StartTrialDxeCore (
 
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
+             "NP05J DXE_TRIAL: PHIT=0x%lx memory=[0x%lx,0x%lx) stack reservation=[0x%lx,0x%lx)\r\n",
+             (UINT64)(UINTN)HobList, HobList->EfiMemoryBottom, HobList->EfiMemoryTop,
+             (UINT64)StackBase, (UINT64)(StackBase + StackSize)
+             );
+  WriteTrialMessage (Buffer, Length);
+
+  Length = AsciiSPrint (
+             Buffer, sizeof (Buffer),
              "NP05J DXE_TRIAL: DXE base=0x%lx entry=0x%lx stack=0x%lx\r\n",
              ImageBase, Entry, (UINT64)StackBase
              );
   WriteTrialMessage (Buffer, Length);
   Length = AsciiSPrint (
              Buffer, sizeof (Buffer),
-             "NP05J DXE_TRIAL: FV end=0x%lx DXE end=0x%lx entry insn=%08x\r\n",
-             FvEnd, ImageEnd, *(CONST UINT32 *)(UINTN)Entry
+             "NP05J DXE_TRIAL: FV=[0x%lx,0x%lx) DXE=[0x%lx,0x%lx) entry insn=%08x\r\n",
+             FvBase, FvEnd, ImageBase, ImageEnd, *(CONST UINT32 *)(UINTN)Entry
              );
   WriteTrialMessage (Buffer, Length);
 
