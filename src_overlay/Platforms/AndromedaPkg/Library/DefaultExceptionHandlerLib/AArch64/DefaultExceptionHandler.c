@@ -468,7 +468,7 @@ TrialStackPageReadable (
   UINT64  Par;
 
   // Use an EL1 read probe with the current PAN check. It does not load from
-  // Address. Require the identity-mapped normal WB RAM used for these stacks.
+  // Address. Require identity-mapped normal WB RAM for the diagnostic reads.
   __asm__ __volatile__ (
     "mrs %0, par_el1\n\tat s1e1rp, %2\n\tisb\n\tmrs %1, par_el1\n\tmsr par_el1, %0\n\tisb"
     : "=&r" (SavedPar), "=&r" (Par)
@@ -480,15 +480,13 @@ TrialStackPageReadable (
 }
 
 STATIC
-VOID
-ReportTrialStack (
-  IN UINT64   Sp,
-  IN UINT64   CurrentEl,
-  IN BOOLEAN  HobsCached
+BOOLEAN
+ReportTrialStackWindow (
+  IN UINT64       Address,
+  IN CONST CHAR8  *Header
   )
 {
   STATIC CONST CHAR8    Hex[] = "0123456789ABCDEF";
-  CONST CHAR8           *StackName;
   UINT64                Last;
   CONST volatile UINT8  *Stack;
   UINT8                 Bytes[TRIAL_STACK_BYTES];
@@ -498,34 +496,20 @@ ReportTrialStack (
   CHAR8                 *Out;
   UINT8                 Byte;
 
-  StackName = NULL;
-  if (HobsCached && ((Sp & 0xFU) == 0)) {
-    if (TrialRangeContains (&mTrialDxeStack, Sp, TRIAL_STACK_BYTES)) {
-      StackName = "DXE";
-    } else if (TrialRangeContains (&mTrialOldStack, Sp, TRIAL_STACK_BYTES)) {
-      StackName = "OLD";
-    }
-  }
-  if ((StackName == NULL) || (CurrentEl != 4) || ((ArmReadSctlr () & BIT0) == 0)) {
-    ExcPrint ("STACK=UNAVAILABLE\n");
-    return;
-  }
-
   // A 128-byte window spans at most two minimum-size (4 KiB) granules.
   // Check every covered page before reading any stack byte.
-  Last = Sp + TRIAL_STACK_BYTES - 1;
-  if (!TrialStackPageReadable (Sp) ||
-      ((Sp / EFI_PAGE_SIZE != Last / EFI_PAGE_SIZE) && !TrialStackPageReadable (Last))) {
-    ExcPrint ("STACK=UNAVAILABLE\n");
-    return;
+  Last = Address + TRIAL_STACK_BYTES - 1;
+  if (!TrialStackPageReadable (Address) ||
+      ((Address / EFI_PAGE_SIZE != Last / EFI_PAGE_SIZE) && !TrialStackPageReadable (Last))) {
+    return FALSE;
   }
 
-  Stack = (CONST volatile UINT8 *)(UINTN)Sp;
+  Stack = (CONST volatile UINT8 *)(UINTN)Address;
   for (Index = 0; Index < TRIAL_STACK_BYTES; Index++) {
     Bytes[Index] = Stack[Index];
   }
 
-  ExcPrint ("STACK=%u %a\n", TRIAL_STACK_BYTES, StackName);
+  ExcPrint (Header, TRIAL_STACK_BYTES);
   for (Offset = 0; Offset < TRIAL_STACK_BYTES; Offset += TRIAL_STACK_ROW_BYTES) {
     Out = Line;
     for (Index = 0; Index < TRIAL_STACK_ROW_BYTES; Index++) {
@@ -538,6 +522,80 @@ ReportTrialStack (
     }
     *Out = '\0';
     ExcPrint ("+%02x: %a\n", (UINT32)Offset, Line);
+  }
+  return TRUE;
+}
+
+STATIC
+BOOLEAN
+TrialUint64Readable (
+  IN UINT64  Address
+  )
+{
+  CONST ARM_MEMORY_REGION_DESCRIPTOR_EX  *Region;
+
+  if ((Address == 0) || ((Address & (sizeof (UINT64) - 1U)) != 0)) {
+    return FALSE;
+  }
+
+  // The aligned load fits in one page. Limit it to platform RAM before
+  // checking the translation and memory attributes.
+  for (Region = GetPlatformMemoryMap (); (Region != NULL) && (Region->Length != 0); Region++) {
+    if ((Region->HobOption != NoHob) &&
+        (Region->ResourceType == EFI_RESOURCE_SYSTEM_MEMORY) &&
+        ((Region->ArmAttributes == WRITE_BACK) || (Region->ArmAttributes == WRITE_BACK_XN)) &&
+        (Region->Length >= sizeof (UINT64)) && (Address >= Region->Address) &&
+        (Address - Region->Address <= Region->Length - sizeof (UINT64))) {
+      return TrialStackPageReadable (Address);
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+VOID
+ReportTrialStack (
+  IN CONST EFI_SYSTEM_CONTEXT_AARCH64  *Regs,
+  IN UINT64                            CurrentEl,
+  IN BOOLEAN                           HobsCached
+  )
+{
+  CONST CHAR8  *Header;
+  BOOLEAN      OldStack;
+  UINT64       Value;
+
+  Header   = NULL;
+  OldStack = FALSE;
+  if (HobsCached && ((Regs->SP & 0xFU) == 0)) {
+    if (TrialRangeContains (&mTrialDxeStack, Regs->SP, TRIAL_STACK_BYTES)) {
+      Header = "STACK=%u DXE\n";
+    } else if (TrialRangeContains (&mTrialOldStack, Regs->SP, TRIAL_STACK_BYTES)) {
+      Header   = "STACK=%u OLD\n";
+      OldStack = TRUE;
+    }
+  }
+  if ((Header == NULL) || (CurrentEl != 4) || ((ArmReadSctlr () & BIT0) == 0) ||
+      !ReportTrialStackWindow (Regs->SP, Header)) {
+    ExcPrint ("STACK=UNAVAILABLE\n");
+    return;
+  }
+  if (!OldStack) {
+    return;
+  }
+
+  if (((Regs->X1 & 0xFU) != 0) ||
+      (!TrialRangeContains (&mTrialOldStack, Regs->X1, TRIAL_STACK_BYTES) &&
+       !TrialRangeContains (&mTrialDxeStack, Regs->X1, TRIAL_STACK_BYTES)) ||
+      !ReportTrialStackWindow (Regs->X1, "STACK_X1=%u\n")) {
+    ExcPrint ("STACK_X1=UNAVAILABLE\n");
+  }
+
+  if (TrialUint64Readable (Regs->X0)) {
+    Value = *(CONST volatile UINT64 *)(UINTN)Regs->X0;
+    ExcPrint ("X0_DEREF=%016lx X15=%016lx EQ=%u\n", Value, Regs->X15, (UINT32)(Value == Regs->X15));
+  } else {
+    ExcPrint ("X0_DEREF=UNAVAILABLE X15=%016lx EQ=UNAVAILABLE\n", Regs->X15);
   }
 }
 
@@ -629,7 +687,7 @@ ReportTrialException (
     "X24=%016lx X25=%016lx X26=%016lx X27=%016lx X28=%016lx X29=%016lx X30=%016lx\n",
     Regs->X24, Regs->X25, Regs->X26, Regs->X27, Regs->X28, Regs->FP, Regs->LR
     );
-  ReportTrialStack (Regs->SP, CurrentEl, HobsCached);
+  ReportTrialStack (Regs, CurrentEl, HobsCached);
   DescribeExceptionSyndrome (Esr);
   ExcPrint ("[DXE_TRIAL] SNAP=%016lx END\n", Snapshot);
 }
