@@ -1,0 +1,72 @@
+{
+  "device": "nubia-np05j",
+  "soc": "sm8750",
+  "package": "PakalaPkg",
+  "product_model": "NP05J",
+  "product_device": "PQ84P01",
+  "reference": {
+    "repository": "hui-ls/post-abl-fastboot",
+    "commit": "615c1327609c4cf35bffe8cc0726d63dc524c365",
+    "firmware_version": "11.0.17"
+  },
+  "image_layout": {
+    "boot_header_version": 4,
+    "init_boot_header_version": 4,
+    "vendor_boot_header_version": 4,
+    "boot_image_page_size": 4096,
+    "vendor_boot_image_page_size": 4096,
+    "vendor_boot_dtb_bytes": 4487979,
+    "vendor_boot_fdt_count": 10,
+    "dtbo_table_version": 0,
+    "dtbo_page_size": 4096,
+    "dtbo_entry_count": 37,
+    "gpt_sector_size": 4096,
+    "android_slots": [
+      "_a",
+      "_b"
+    ]
+  },
+  "stock_firmware_identity": {
+    "uefi_qc_image_version": "BOOT.MXF.2.5.1-00040.1-PAKALA-1.82720.18",
+    "xbl_config_fdt_count": 7,
+    "xbl_config_pakala_root_count": 2,
+    "xbl_config_pakala_fdt_version": 17,
+    "xbl_config_pakala_model": "qcom,pakala",
+    "xbl_config_pakala_compatible": [
+      "qcom,pakala"
+    ]
+  },
+  "display": {
+    "android_primary_display_orientation": "ORIENTATION_270",
+    "android_primary_display_orientation_source": "/vendor/build.prop",
+    "uefi_output_width": 2400,
+    "uefi_output_height": 1504,
+    "observed_dtb_index": 5,
+    "observed_dtbo_index": 35,
+    "panel_timing_node": "qcom,mdss_dsi_himax_hx8874_9p06_dsc_cmd",
+    "timing_hactive": 1200,
+    "timing_vactive": 1504,
+    "nominal_refresh_hz": [
+      60,
+      90,
+      120,
+      144,
+      165
+    ],
+    "linux_reservations": {
+      "non_secure_display_region": {
+        "requested_bytes": 209715200,
+        "reusable": true
+      },
+      "splash_region": {
+        "reserved_bytes": 45088768
+      }
+    },
+    "uefi_framebuffer_mapping": "TODO<NP05J 原厂 GOP 帧缓冲描述及 UEFI 显示内存资源>"
+  },
+  "platform_memory_map": "TODO<NP05J 同槽原厂 xbl_config 的平台资源描述及运行态内存图>",
+  "platform_configuration_map": "TODO<NP05J 原厂平台配置描述符与 PakalaPkg 配置图消费者声明>",
+  "fixed_pcd_values": "TODO<NP05J 原厂平台资料及 PCD 声明，核对显示尺寸以外的固定值>",
+  "dxe_components": "TODO<NP05J 对应的组件 INF 和依赖声明>",
+  "apriori_order": "TODO<NP05J 平台组件依赖与启动记录>"
+}

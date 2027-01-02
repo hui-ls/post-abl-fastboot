@@ -1,0 +1,81 @@
+name: NP05J 11.0.17 scaffold
+
+on:
+  push:
+    paths:
+      - 'np05j-port-scaffold/sm8750/nubia-np05j/**'
+      - '.github/workflows/np05j-11017-scaffold.yml'
+  pull_request:
+    paths:
+      - 'np05j-port-scaffold/sm8750/nubia-np05j/**'
+      - '.github/workflows/np05j-11017-scaffold.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate NP05J device scaffold
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          root = Path("np05j-port-scaffold/sm8750/nubia-np05j")
+          files = (
+              "device.json",
+              "PcdsFixedAtBuild.dsc.inc",
+              "DXE.inc",
+              "DXE.dsc.inc",
+              "APRIORI.inc",
+              "Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c",
+              "Library/PlatformConfigurationMapLib/PlatformConfigurationMapLib.c",
+          )
+          missing = [name for name in files if not (root / name).is_file()]
+          if missing:
+              raise SystemExit("Required scaffold files are missing (" + ", ".join(missing) + ")")
+
+          profile = json.loads((root / "device.json").read_text(encoding="utf-8"))
+          if not isinstance(profile, dict):
+              raise SystemExit("device.json must contain a JSON object")
+
+          identity = {
+              "device": "nubia-np05j",
+              "product_model": "NP05J",
+              "product_device": "PQ84P01",
+              "soc": "sm8750",
+              "package": "PakalaPkg",
+          }
+          for field, expected in identity.items():
+              if profile.get(field) != expected:
+                  raise SystemExit(f"Expected {field} to be {expected}")
+
+          reference = profile.get("reference")
+          if not isinstance(reference, dict) or reference.get("firmware_version") != "11.0.17":
+              raise SystemExit("The scaffold must reference firmware 11.0.17")
+
+          todo = re.compile(r"TODO<[^<>\r\n]+>")
+          placeholder_fields = (
+              "platform_memory_map", "platform_configuration_map",
+              "fixed_pcd_values", "dxe_components", "apriori_order",
+          )
+          for field in placeholder_fields:
+              value = profile.get(field)
+              if not isinstance(value, str) or not todo.fullmatch(value):
+                  raise SystemExit(f"Missing TODO source for {field}")
+
+          for name in files[1:]:
+              text = (root / name).read_text(encoding="utf-8")
+              if not todo.search(text):
+                  raise SystemExit(f"Missing TODO source in {name}")
+
+          print("NP05J 11.0.17 scaffold checks passed")
+          PY
