@@ -680,6 +680,31 @@ MuRingLogWrite(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
   }
 }
 
+#ifdef PABL_NP05J_DXE_TRIAL
+VOID
+EFIAPI
+SerialPortWriteRingOnly(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes)
+{
+  BOOLEAN InterruptState;
+
+  // Only append to the ring already found by the normal writer.
+  if (mRingLog == NULL) {
+    return;
+  }
+
+  InterruptState = ArmGetInterruptState();
+  if (InterruptState) {
+    ArmDisableInterrupts();
+  }
+
+  MuRingLogWrite(Buffer, NumberOfBytes);
+
+  if (InterruptState) {
+    ArmEnableInterrupts();
+  }
+}
+#endif
+
 UINTN
 EFIAPI
 SerialPortWrite(IN UINT8 *Buffer, IN UINTN NumberOfBytes)

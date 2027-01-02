@@ -36,6 +36,28 @@ DISPATCH_TRACE = r"""#ifndef PABL_NP05J_DXE_TRIAL
 #error "DXE_TRIAL Dispatcher.c was staged, but PABL_NP05J_DXE_TRIAL is not defined"
 #endif
 #include <Library/Np05jDxeTrialDiagnostics.h>
+
+#if defined (USE_SCREEN_FOR_SERIAL_OUTPUT) && (USE_SCREEN_FOR_SERIAL_OUTPUT == 1) && \
+    defined (USE_MEMORY_FOR_SERIAL_OUTPUT) && (USE_MEMORY_FOR_SERIAL_OUTPUT == 0)
+#include <Library/FrameBufferSerialPortLib.h>
+
+STATIC inline VOID
+Np05jDxeTrialRecordDispatcherEntry (VOID)
+{
+  STATIC CONST UINT8  Marker[] = "NP05J DXE_TRIAL: DISP_ENTER\r\n";
+  BOOLEAN             FirstEntry;
+
+  FirstEntry = (gNp05jDxeTrialDispatchStep == Np05jDxeTrialDispNone);
+  Np05jDxeTrialRecordDispatchStep (Np05jDxeTrialDispEnter);
+  if (FirstEntry) {
+    SerialPortWriteRingOnly (Marker, sizeof (Marker) - 1);
+  }
+}
+#else
+#define Np05jDxeTrialRecordDispatcherEntry() \
+  Np05jDxeTrialRecordDispatchStep (Np05jDxeTrialDispEnter)
+#endif
+
 #define NP05J_DXE_TRIAL_DISPATCH_IMAGE(Driver) \
   (Np05jDxeTrialRecordDispatchStep (Np05jDxeTrialDispPreStartImage), \
    Np05jDxeTrialStartImage ((Driver)->ImageHandle, &(Driver)->FileName))
@@ -234,10 +256,10 @@ def mark_dispatcher(text: str, source: Path) -> str:
     for offset, spaces, step in (
         (start + queue.end(), indent + "  ", "QueueReady"),
         (start + queue.start(), indent, "QueueCheck"),
-        (start, "  ", "Enter"),
     ):
         marker = f"{spaces}Np05jDxeTrialRecordDispatchStep (Np05jDxeTrialDisp{step});\n"
         patched = patched[:offset] + marker + patched[offset:]
+    patched = patched[:start] + "  Np05jDxeTrialRecordDispatcherEntry ();\n" + patched[start:]
     return patched[:include.start()] + DISPATCH_TRACE + patched[include.start():]
 
 

@@ -41,6 +41,12 @@ UINTN
 EFIAPI
 SerialPortWriteCritical(IN UINT8 *Buffer, IN UINTN NumberOfBytes);
 
+#ifdef PABL_NP05J_DXE_TRIAL
+VOID
+EFIAPI
+SerialPortWriteRingOnly(IN CONST UINT8 *Buffer, IN UINTN NumberOfBytes);
+#endif
+
 VOID
 EFIAPI
 FbConInitSilentBoot(VOID);

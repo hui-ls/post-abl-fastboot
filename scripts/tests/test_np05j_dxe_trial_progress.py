@@ -162,7 +162,8 @@ class AnchorTests(unittest.TestCase):
                 patched = progress.mark_dispatcher(source, Path("Dispatcher.c"))
                 before, call = variant.split("CoreStartImage", 1)
                 wrapped = before + "NP05J_DXE_TRIAL_DISPATCH_IMAGE (DriverEntry)" + call[call.index(";"):]
-                expected = DISPATCHER.replace(START_IMAGE, wrapped).replace("{\n", "{\n" + dispatch_step("Enter"), 1)
+                expected = DISPATCHER.replace(START_IMAGE, wrapped)
+                expected = expected.replace("{\n", "{\n  Np05jDxeTrialRecordDispatcherEntry ();\n", 1)
                 expected = expected.replace(
                     QUEUE_LOOP, dispatch_step("QueueCheck") + QUEUE_LOOP + dispatch_step("QueueReady", "    "),
                 )
