@@ -608,6 +608,7 @@ ReportTrialException (
 {
   UINT64  CurrentEl;
   UINT64  HandlerSp;
+  UINT64  CtxElr;
   UINT64  Elr;
   UINT64  Esr;
   UINT64  Far;
@@ -623,6 +624,8 @@ ReportTrialException (
     "mrs %0, CurrentEL\n\tmov %1, sp"
     : "=r" (CurrentEl), "=r" (HandlerSp)
     );
+  Elr  = 0;
+  Far  = 0;
   Vbar = 0;
   if (CurrentEl == 4) {
     __asm__ __volatile__ (
@@ -660,7 +663,8 @@ ReportTrialException (
   if ((CurrentEl == 4) || (CurrentEl == 8)) {
     ExcPrint ("HW  ELR=%016lx ESR=%08lx FAR=%016lx SPSR=%08lx\n", Elr, Esr, Far, Spsr);
   }
-  ExcPrint ("CTX ELR=%016lx ESR=%08lx FAR=%016lx SPSR=%08lx\n", Regs->ELR, Regs->ESR, Regs->FAR, Regs->SPSR);
+  CtxElr = Regs->ELR;
+  ExcPrint ("CTX ELR=%016lx ESR=%08lx FAR=%016lx SPSR=%08lx\n", CtxElr, Regs->ESR, Regs->FAR, Regs->SPSR);
   ExcPrint ("CTX SP=%016lx HANDLER SP=%016lx LR=%016lx\n", Regs->SP, HandlerSp, Regs->LR);
   if ((CurrentEl == 4) && HobsCached &&
       TrialRangeContains (&mTrialDxeCore, DispatchSlot, sizeof (gNp05jDxeTrialDispatchStep))) {
@@ -689,6 +693,12 @@ ReportTrialException (
     );
   ReportTrialStack (Regs, CurrentEl, HobsCached);
   DescribeExceptionSyndrome (Esr);
+  if (CurrentEl == 4) {
+    ExcPrint (
+      "FAULT CTX_ELR=%016lx ELR_EL1=%016lx FAR_EL1=%016lx ",
+      CtxElr, Elr, Far
+      );
+  }
   ExcPrint ("[DXE_TRIAL] SNAP=%016lx END\n", Snapshot);
 }
 #endif
